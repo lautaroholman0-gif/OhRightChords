@@ -35,6 +35,12 @@ target_sources(OhRightChords PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
+juce_add_binary_data(OhRightChordsData SOURCES
+    Resources/SpaceMono-Regular.ttf
+    Resources/SpaceMono-Bold.ttf
+    Resources/BigShouldersDisplay-Thin.ttf
+    Resources/BigShouldersDisplay-Medium.ttf)
+
 target_compile_definitions(OhRightChords PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
@@ -42,13 +48,13 @@ target_compile_definitions(OhRightChords PUBLIC
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
 target_link_libraries(OhRightChords
-    PRIVATE juce::juce_audio_utils juce::juce_dsp
+    PRIVATE OhRightChordsData juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 
 option(OHR_TESTS "Compilar pruebas" OFF)
 if(OHR_TESTS)
     juce_add_console_app(OhRightChordsTests PRODUCT_NAME "OhRightChordsTests")
     target_sources(OhRightChordsTests PRIVATE Tests/ProcessorTest.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
-    target_compile_definitions(OhRightChordsTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
-    target_link_libraries(OhRightChordsTests PRIVATE juce::juce_audio_utils juce::juce_dsp)
+    target_compile_definitions(OhRightChordsTests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+    target_link_libraries(OhRightChordsTests PRIVATE OhRightChordsData juce::juce_audio_utils juce::juce_dsp)
 endif()

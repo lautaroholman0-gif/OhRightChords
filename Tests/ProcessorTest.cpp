@@ -224,9 +224,10 @@ int main()
             juce::PNGImageFormat().writeImageToStream (im, fos);
         };
         juce::ignoreUnused (img);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (700);
         shot ("ui.png");
         p.setCurrentProgram (9);
-        if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) { oe->showTab (4); shot ("ui_sinte.png"); oe->showTab (5); shot ("ui_mov.png"); oe->showTab (1); shot ("ui_estilo.png"); }
+        if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) { oe->showPage (1); juce::MessageManager::getInstance()->runDispatchLoopUntil (200); shot ("ui_sinte.png"); }
         std::printf ("capturas listas\n");
         ed.reset();
         p.releaseResources();
