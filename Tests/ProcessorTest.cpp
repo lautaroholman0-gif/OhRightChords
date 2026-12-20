@@ -1,0 +1,236 @@
+#include "../Source/PluginProcessor.h"
+#include "../Source/PluginEditor.h"
+#include <cstdio>
+
+static int fails = 0;
+static void expect (bool ok, const juce::String& what)
+{
+    std::printf ("%s %s\n", ok ? "ok   " : "FALLA", what.toRawUTF8());
+    if (! ok) ++fails;
+}
+
+static void setP (OhRightChordsProcessor& p, const char* id, float plainValue)
+{
+    auto* prm = p.apvts.getParameter (id);
+    prm->setValueNotifyingHost (prm->convertTo0to1 (plainValue));
+}
+
+struct Run
+{
+    OhRightChordsProcessor& p;
+    juce::AudioBuffer<float> buf { 2, 512 };
+    std::vector<juce::MidiMessage> outs; // con timestamp absoluto en samples
+    juce::int64 t = 0;
+    float peak = 0; bool finite = true;
+
+    void block (juce::MidiBuffer in = {})
+    {
+        p.processBlock (buf, in);
+        for (const auto m : in)
+        {
+            auto msg = m.getMessage();
+            msg.setTimeStamp ((double) (t + m.samplePosition));
+            outs.push_back (msg);
+        }
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 512; ++i)
+            {
+                const float v = buf.getSample (c, i);
+                if (! std::isfinite (v)) finite = false;
+                peak = juce::jmax (peak, std::abs (v));
+            }
+        t += 512;
+    }
+    void on (int n, int pos = 0, int ch = 1)  { juce::MidiBuffer b; b.addEvent (juce::MidiMessage::noteOn (ch, n, (juce::uint8) 100), pos); block (b); }
+    void off (int n, int pos = 0, int ch = 1) { juce::MidiBuffer b; b.addEvent (juce::MidiMessage::noteOff (ch, n), pos); block (b); }
+    std::vector<int> onNotes (int ch = 1) const
+    {
+        std::vector<int> v;
+        for (auto& m : outs) if (m.isNoteOn() && m.getChannel() == ch) v.push_back (m.getNoteNumber());
+        return v;
+    }
+    int onCount() const { int c = 0; for (auto& m : outs) if (m.isNoteOn()) ++c; return c; }
+    int offCount() const { int c = 0; for (auto& m : outs) if (m.isNoteOff()) ++c; return c; }
+};
+
+static juce::String str (const std::vector<int>& v)
+{
+    juce::StringArray s; for (int i : v) s.add (juce::String (i)); return s.joinIntoString (",");
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    {
+        OhRightChordsProcessor p;
+        p.prepareToPlay (48000.0, 512);
+
+        { Run r { p }; r.on (60); r.block(); r.off (60);
+          expect (str (r.onNotes()) == "60,64,67", "C mayor por defecto: " + str (r.onNotes()));
+          expect (r.offCount() == 3, "se apagan las 3 notas");
+          expect (r.peak > 0.01f && r.finite, "suena el sinte interno (pico " + juce::String (r.peak, 3) + ")"); }
+
+        setP (p, "extM7", 1.f);
+        { Run r { p }; r.on (62); r.off (62);
+          expect (str (r.onNotes()) == "62,66,69,73", "Dmaj7: " + str (r.onNotes())); }
+        setP (p, "extM7", 0.f);
+
+        { Run r { p }; // zona de control: MIN (D1=38) + m7 (A1=45), después A2=57
+          r.on (38); r.on (45); r.on (57);
+          expect (str (r.onNotes()) == "57,60,64,67", "Zona MIN + m7 -> Am7: " + str (r.onNotes()));
+          expect (p.zoneType.load() == (1 << ohr::kMin), "display ve la zona apretada");
+          r.off (57); r.off (45); r.off (38);
+          expect (r.offCount() == 4, "se apagan las notas del Am7"); }
+
+        { Run r { p }; // acorde secreto: DIM (C1) + MAJ (E1) -> aumentado
+          r.on (36); r.on (40); r.on (60); r.off (60); r.off (40); r.off (36);
+          expect (str (r.onNotes()) == "60,64,68", "Secreto DIM+MAJ = Caug: " + str (r.onNotes())); }
+
+        setP (p, "maj", 0.f); setP (p, "playStyle", 1.f);
+        { Run r { p }; // Avanzado: nota sola, despues apreto MIN + m7 y salta el acorde
+          r.on (57); r.on (38); r.on (45); r.off (45); r.off (38);
+          auto on = r.onNotes();
+          expect (str (on).startsWith ("57,") && str (on).endsWith ("57,60,64,67"), "Avanzado: A sola y despues Am7: " + str (on));
+          const int offsBefore = r.offCount();
+          r.off (57);
+          expect (r.offCount() > offsBefore, "Avanzado: al soltar la nota se apaga"); }
+        setP (p, "playStyle", 2.f);
+        { Run r { p }; // Libre: al soltar el tipo vuelve a la nota sola
+          r.on (57); r.on (38); r.off (38);
+          auto on = r.onNotes();
+          expect (str (on).endsWith ("57,60,64,57"), "Libre: A -> Am -> A sola: " + str (on));
+          r.off (57); }
+        setP (p, "playStyle", 0.f); setP (p, "maj", 1.f);
+
+        setP (p, "keyOn", 1.f); setP (p, "keyRoot", 0.f); setP (p, "scale", 0.f);
+        { Run r { p }; r.on (64); r.off (64); r.on (71); r.off (71);
+          expect (str (r.onNotes()) == "64,67,71,71,74,77", "Tonalidad C mayor: E -> Em, B -> Bdim: " + str (r.onNotes())); }
+        setP (p, "keyOn", 0.f);
+
+        setP (p, "bassMode", 1.f);
+        { Run r { p }; r.on (60); r.off (60);
+          auto b = r.onNotes (3);
+          expect (b.size() == 1 && b[0] == 48, "Bajo en canal 3 una octava abajo: " + str (b)); }
+        setP (p, "bassMode", 0.f);
+
+        setP (p, "style", 1.f); setP (p, "speed", 0.5f);
+        { Run r { p }; r.on (60); for (int i = 0; i < 8; ++i) r.block();
+          std::vector<double> ts; for (auto& m : r.outs) if (m.isNoteOn()) ts.push_back (m.getTimeStamp());
+          expect (ts.size() == 3 && ts[1] > ts[0] && ts[2] > ts[1], "Strum escalona las notas (" + juce::String (ts.size() ? ts.back() - ts.front() : 0) + " samples)");
+          r.off (60); }
+
+        setP (p, "style", 4.f); setP (p, "rate", 3.f);
+        { Run r { p }; r.on (60); for (int i = 0; i < 100; ++i) r.block(); // ~1 s a 120 bpm, 1/16 = 6000 samples
+          const int n = r.onCount();
+          expect (n >= 7 && n <= 10, "Arpegio 1/16 a 120 bpm toca ~8 notas por segundo: " + juce::String (n));
+          r.off (60); for (int i = 0; i < 20; ++i) r.block();
+          expect (r.onCount() == n && r.onCount() == r.offCount(), "Arpegio frena al soltar y no quedan notas colgadas"); }
+
+        setP (p, "style", 6.f);
+        { Run r { p }; r.on (60); for (int i = 0; i < 60; ++i) r.block(); r.off (60); r.block();
+          expect (r.onCount() == 9 && r.offCount() == 9, "Harp recorre 3 octavas: " + juce::String (r.onCount())); }
+        setP (p, "style", 0.f);
+
+        setP (p, "midiOut", 0.f);
+        { Run r { p }; r.on (60); r.off (60); expect (r.outs.empty(), "MIDI OUT apagado no manda nada"); }
+        setP (p, "midiOut", 1.f);
+
+        // todos los presets suenan y no cuelgan notas
+        for (int i = 0; i < p.getNumPrograms(); ++i)
+        {
+            p.setCurrentProgram (i);
+            Run r { p }; r.on (57); for (int k = 0; k < 60; ++k) r.block(); r.off (57); for (int k = 0; k < 400; ++k) r.block();
+            expect (r.peak > 0.01f && r.peak < 1.5f && r.finite && r.onCount() == r.offCount(),
+                    "Preset " + p.getProgramName (i) + ": pico " + juce::String (r.peak, 2) + ", notas " + juce::String (r.onCount()));
+        }
+        // muestra de audio de cada preset: Am - F - C - Em
+        {
+            juce::AudioBuffer<float> all (2, 0);
+            const double sr = 48000.0;
+            p.prepareToPlay (sr, 512);
+            for (int i = 0; i < p.getNumPrograms(); ++i)
+            {
+                p.setCurrentProgram (i);
+                const int baseExt = (int) ohr::patches()[(size_t) i].ext;
+                const bool lead = ohr::patches()[(size_t) i].type < 0;
+                struct Step { int root; int type; };
+                const Step prog[4] = { { 57, 1 }, { 53, 2 }, { 60, 2 }, { 52, 1 } };
+                const int stepLen = (int) (sr * 2.0 / 512.0); // 2 segundos por acorde
+                juce::AudioBuffer<float> out (2, (stepLen * 4 + 150) * 512);
+                int w = 0;
+                juce::AudioBuffer<float> b (2, 512);
+                if (lead)
+                {
+                    // melodía en La menor: (nota, duración en bloques)
+                    const int mel[][2] = { { 69, 30 }, { 72, 22 }, { 76, 40 }, { 74, 22 }, { 72, 22 }, { 71, 30 }, { 69, 22 }, { 67, 22 }, { 69, 120 } };
+                    for (auto& nd : mel)
+                        for (int blk = 0; blk < nd[1]; ++blk)
+                        {
+                            juce::MidiBuffer m;
+                            if (blk == 0) m.addEvent (juce::MidiMessage::noteOn (1, nd[0], (juce::uint8) 100), 0);
+                            if (blk == nd[1] - 2) m.addEvent (juce::MidiMessage::noteOff (1, nd[0]), 0);
+                            p.processBlock (b, m);
+                            for (int c = 0; c < 2; ++c) out.copyFrom (c, w, b, c, 0, 512);
+                            w += 512;
+                        }
+                }
+                for (int s = 0; s < (lead ? 0 : 4); ++s)
+                {
+                    int ext = baseExt;
+                    if (prog[s].type == 2 && (ext & 2)) ext = (ext & ~2) | 4; // en mayores: m7 -> M7
+                    if (prog[s].type == 1 && (ext & 4)) ext = (ext & ~4) | 2; // en menores: M7 -> m7
+                    for (int k = 0; k < 4; ++k) setP (p, ID::types[k], k == prog[s].type ? 1.f : 0.f);
+                    for (int k = 0; k < 4; ++k) setP (p, ID::exts[k], ((ext >> k) & 1) ? 1.f : 0.f);
+                    for (int blk = 0; blk < stepLen; ++blk)
+                    {
+                        juce::MidiBuffer m;
+                        if (blk == 0) m.addEvent (juce::MidiMessage::noteOn (1, prog[s].root, (juce::uint8) 96), 0);
+                        if (blk == stepLen - 3) m.addEvent (juce::MidiMessage::noteOff (1, prog[s].root), 0);
+                        p.processBlock (b, m);
+                        for (int c = 0; c < 2; ++c) out.copyFrom (c, w, b, c, 0, 512);
+                        w += 512;
+                    }
+                }
+                for (int blk = 0; blk < 150; ++blk)
+                {
+                    juce::MidiBuffer m; p.processBlock (b, m);
+                    for (int c = 0; c < 2; ++c) out.copyFrom (c, w, b, c, 0, 512);
+                    w += 512;
+                }
+                const int start = all.getNumSamples();
+                all.setSize (2, start + w, true, true);
+                for (int c = 0; c < 2; ++c) all.copyFrom (c, start, out, c, 0, w);
+                juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile ("demo_" + juce::String (i) + ".wav"));
+                f.deleteFile();
+                if (auto* fos = new juce::FileOutputStream (f))
+                    if (auto writer = std::unique_ptr<juce::AudioFormatWriter> (juce::WavAudioFormat().createWriterFor (fos, sr, 2, 24, {}, 0)))
+                        writer->writeFromAudioSampleBuffer (out, 0, w);
+            }
+            p.prepareToPlay (48000.0, 512);
+        }
+
+        // captura de la interfaz con el preset Nitro Dream
+        p.setCurrentProgram (1);
+        { Run r { p }; r.on (57); for (int k = 0; k < 10; ++k) r.block(); }
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        ed->setBounds (0, 0, ed->getWidth(), ed->getHeight());
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.f);
+        auto shot = [&] (const char* name)
+        {
+            auto im = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.f);
+            juce::File out (juce::File::getCurrentWorkingDirectory().getChildFile (name));
+            out.deleteFile();
+            juce::FileOutputStream fos (out);
+            juce::PNGImageFormat().writeImageToStream (im, fos);
+        };
+        juce::ignoreUnused (img);
+        shot ("ui.png");
+        p.setCurrentProgram (9);
+        if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) { oe->showTab (4); shot ("ui_sinte.png"); oe->showTab (5); shot ("ui_mov.png"); oe->showTab (1); shot ("ui_estilo.png"); }
+        std::printf ("capturas listas\n");
+        ed.reset();
+        p.releaseResources();
+    }
+    std::printf (fails ? "%d FALLAS\n" : "TODO OK\n", fails);
+    return fails;
+}

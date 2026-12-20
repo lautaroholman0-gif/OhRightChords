@@ -1,0 +1,5 @@
+build/
+build-rel/
+*.png
+demo_*.wav
+.DS_Store

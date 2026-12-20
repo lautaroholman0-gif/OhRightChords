@@ -1,0 +1,4 @@
+#!/bin/bash
+# que macOS vuelva a leer los Audio Units
+killall -9 AudioComponentRegistrar 2>/dev/null || true
+exit 0

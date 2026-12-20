@@ -1,0 +1,44 @@
+OhRightChords - instalación en Mac
+
+1. Copiá OhRightChords.component a  /Library/Audio/Plug-Ins/Components
+2. Copiá OhRightChords.vst3       a  /Library/Audio/Plug-Ins/VST3
+3. Si la Mac lo bloquea, abrí Terminal y pegá:
+   sudo xattr -cr /Library/Audio/Plug-Ins/Components/OhRightChords.component /Library/Audio/Plug-Ins/VST3/OhRightChords.vst3
+4. En Ableton: Preferencias > Plug-ins > Volver a escanear.
+
+CÓMO SE TOCA (igual que el Orchid)
+- Elegí el tipo de acorde (DIM / MIN / MAJ / SUS) y sumá extensiones (6 / m7 / M7 / 9).
+  Tocás una sola tecla y suena el acorde entero. Sin ningún tipo, suena la nota sola.
+- ACORDES SECRETOS (combinando tipos, como el Orchid):
+  DIM+MAJ = aug · DIM+MIN = m7b5 · MAJ+SUS = sus2 · MIN+MAJ = m#5 · DIM+SUS = 7sus4 (cuartal)
+  MIN+SUS = m(add9) · tres o más tipos = power chord (5)
+- BOTONES (solapa ESTILO), igual que el Orchid:
+  Simple: mantené el tipo y después tocá la nota.
+  Avanzado: tocá la nota (suena sola) y sumá el tipo mientras la mantenés; podés cambiar de tipo sin soltar.
+  Libre: como Avanzado, y al soltar el tipo vuelve a la nota sola.
+- ZONA DE CONTROL: las teclas blancas de C1 a C2 funcionan como los botones del Orchid
+  mientras las mantenés apretadas:
+  C1 DIM · D1 MIN · E1 MAJ · F1 SUS · G1 6 · A1 m7 · B1 M7 · C2 9
+  Ej.: mantené D1 + A1 y tocá A2 -> Am7.
+- MODO TONALIDAD: elegís tono y escala, y cada tecla da el acorde correcto de esa escala.
+  Las extensiones siguen funcionando (m7 o M7 suman la séptima de la escala).
+  Si apretás un tipo en la zona de control, pisa la tonalidad mientras lo mantenés.
+- VOICING: inversiones. Para arriba sube la nota más grave una octava; para abajo baja la más aguda.
+- ESTILO: Normal, Strum, Strum 2 oct, Slop (rasgueo desprolijo), Arpegio, Arpegio 2 oct y Harp.
+  El arpegio va al tempo del proyecto (RITMO y PATRÓN).
+- BAJO: suma la fundamental (o la nota que tocaste) abajo, por el canal MIDI 3.
+- SONIDO: sinte interno (Rhodes, Pad, Pluck, Órgano, Lo-Fi Keys, Campana) con chorus y reverb.
+- MIDI OUT: manda los acordes a otro instrumento.
+  Ableton: en otra pista MIDI poné "MIDI From" = la pista de OhRightChords y elegí OhRightChords.
+  Si querés solo el MIDI, apagá SONIDO.
+  Acordes por canal 1, bajo por canal 3 (se cambia en la lista de parámetros del plugin).
+
+PRESETS
+- Los presets de fábrica (estilo NITROUS) están a la izquierda. Todos vienen en modo cromático.
+- GUARDAR guarda tu configuración en "MÍOS" (~/Library/OhRight/OhRightChords/Presets).
+- BORRAR manda el preset tuyo seleccionado a la papelera.
+
+SINTE PROPIO
+- Solapas SINTE (2 osciladores, unison, sub, ruido, FM, filtro) y MOVIMIENTO (envolventes, LFO, MONO + GLIDE, delay al tempo).
+- Apenas tocás una perilla del sinte, el sonido pasa a "Mi sinte" (el botón MI SINTE se pone dorado).
+- Los leads tocan una sola nota: dejá apagados los casilleros DIM/MIN/MAJ/SUS para usarlos como lead.

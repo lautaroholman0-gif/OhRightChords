@@ -1,0 +1,60 @@
+name: Compilar OhRightChords
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Compilar AU y VST3
+        run: cmake --build build --config Release --target OhRightChords_AU --target OhRightChords_VST3 -- -quiet
+
+      - name: Armar instalador .pkg
+        run: |
+          A=build/OhRightChords_artefacts/Release
+          codesign --force --deep -s - "$A/AU/OhRightChords.component"
+          codesign --force --deep -s - "$A/VST3/OhRightChords.vst3"
+          mkdir -p root-au/Library/Audio/Plug-Ins/Components root-vst3/Library/Audio/Plug-Ins/VST3
+          cp -R "$A/AU/OhRightChords.component" root-au/Library/Audio/Plug-Ins/Components/
+          cp -R "$A/VST3/OhRightChords.vst3" root-vst3/Library/Audio/Plug-Ins/VST3/
+          pkgbuild --root root-au --identifier com.ohright.ohrightchords.au --version 1.0.0 \
+                   --install-location / --scripts installer/scripts-au au.pkg
+          pkgbuild --root root-vst3 --identifier com.ohright.ohrightchords.vst3 --version 1.0.0 \
+                   --install-location / vst3.pkg
+          mkdir -p out
+          productbuild --distribution installer/distribution.xml --resources installer/resources \
+                       --package-path . "out/OhRightChords-Instalador-Mac.pkg"
+          cp INSTALAR.txt out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OhRightChords-Instalador-Mac
+          path: out
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar
+        run: cmake -B build
+
+      - name: Compilar VST3
+        run: cmake --build build --config Release --target OhRightChords_VST3
+
+      - name: Armar instalador .exe
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /O"installer\out" installer\windows.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OhRightChords-Instalador-Windows
+          path: installer/out

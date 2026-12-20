@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>OhRightChords</title>
+    <welcome file="welcome.html" mime-type="text/html"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="allow" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="au"/>
+        <line choice="vst3"/>
+    </choices-outline>
+    <choice id="au" title="Audio Unit (Ableton, Logic)" description="OhRightChords.component">
+        <pkg-ref id="com.ohright.ohrightchords.au"/>
+    </choice>
+    <choice id="vst3" title="VST3 (Ableton, FL Studio, Cubase)" description="OhRightChords.vst3">
+        <pkg-ref id="com.ohright.ohrightchords.vst3"/>
+    </choice>
+    <pkg-ref id="com.ohright.ohrightchords.au" version="1.0.0">au.pkg</pkg-ref>
+    <pkg-ref id="com.ohright.ohrightchords.vst3" version="1.0.0">vst3.pkg</pkg-ref>
+</installer-gui-script>
