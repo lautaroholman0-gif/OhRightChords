@@ -161,6 +161,8 @@ private:
     OhRightChordsProcessor& proc;
     ohr::KeyTracker tracker;
     int lastRoot = -2; uint32_t lastMask = 0; int selIndex = -1;
+    int guideRoot = -1; uint32_t guideMask = 0;
+    bool hasChosen = false; ohr::Suggestion chosen; std::vector<int> chosenNotes;
     juce::String lastSig;
     bool dragging = false;
 };

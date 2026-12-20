@@ -586,18 +586,24 @@ ChordScreen::ChordScreen (OhRightChordsProcessor& p) : proc (p)
         addChildComponent (c);
         c.onPick = [this] (SuggestionCard& card)
         {
-            const int idx = (int) (&card - cards.data());
-            selIndex = (selIndex == idx) ? -1 : idx;
-            for (int i = 0; i < 9; ++i) { cards[(size_t) i].selected = (i == selIndex); cards[(size_t) i].repaint(); }
-            if (selIndex >= 0) proc.preview (card.notes);
-            if (onSelect) onSelect (selected());
+            // elegir una sugerencia: pasa a ser el acorde actual y se proponen los que siguen desde ahí
+            chosen = card.sug;
+            chosenNotes = card.notes;
+            hasChosen = true;
+            const bool secret = proc.apvts.getRawParameterValue ("secret")->load() > 0.5f;
+            guideRoot = chosen.rootPc;
+            guideMask = ohr::intervalMask (ohr::typeMaskIntervals (chosen.typeMask, (uint8_t) chosen.ext, secret));
+            tracker.addChord (guideRoot, guideMask);
+            proc.preview (chosenNotes);
+            refreshSuggestions();
+            if (onSelect) onSelect (&chosen);
         };
     }
 }
 
 const ohr::Suggestion* ChordScreen::selected() const
 {
-    return selIndex >= 0 && cards[(size_t) selIndex].valid ? &cards[(size_t) selIndex].sug : nullptr;
+    return hasChosen ? &chosen : nullptr;
 }
 
 ohr::KeyGuess ChordScreen::key() const
@@ -632,10 +638,10 @@ std::vector<int> ChordScreen::notesFor (int rootPc, int mask, int ext) const
 
 void ChordScreen::refreshSuggestions()
 {
-    const int root = proc.dispRoot.load();
+    const int root = guideRoot;
     const bool secret = proc.apvts.getRawParameterValue ("secret")->load() > 0.5f;
     std::vector<ohr::Suggestion> sugs;
-    if (root >= 0) sugs = ohr::suggest (root, proc.dispMask.load(), key(), secret);
+    if (root >= 0) sugs = ohr::suggest (root, guideMask, key(), secret);
     int count[3] = { 0, 0, 0 };
     for (auto& c : cards) c.valid = false;
     for (auto& sg : sugs)
@@ -648,7 +654,7 @@ void ChordScreen::refreshSuggestions()
     }
     selIndex = -1;
     for (auto& c : cards) { c.selected = false; c.setVisible (c.valid); c.repaint(); }
-    if (onSelect) onSelect (nullptr);
+    if (onSelect) onSelect (hasChosen ? &chosen : nullptr);
 }
 
 void ChordScreen::tick()
@@ -662,13 +668,15 @@ void ChordScreen::tick()
     const int root = proc.dispRoot.load();
     const uint32_t mask = proc.dispMask.load();
     const auto sig = proc.apvts.state.getProperty ("guideKey").toString() + juce::String (proc.apvts.getRawParameterValue ("secret")->load());
-    if (root >= 0 && proc.dispHeld.load() && (root != lastRoot || mask != lastMask))
+    // un acorde tocado (3 notas o más) manda; una nota sola no cambia la guía
+    if (root >= 0 && proc.dispHeld.load() && juce::countNumberOfBits (mask) >= 3 && (root != lastRoot || mask != lastMask))
     {
         lastRoot = root; lastMask = mask;
+        guideRoot = root; guideMask = mask; hasChosen = false;
         tracker.addChord (root, mask);
         refreshSuggestions();
     }
-    else if (sig != lastSig && root >= 0) refreshSuggestions();
+    else if (sig != lastSig && guideRoot >= 0) refreshSuggestions();
     lastSig = sig;
     repaint();
 }
@@ -676,9 +684,8 @@ void ChordScreen::tick()
 void ChordScreen::mouseDrag (const juce::MouseEvent& e)
 {
     if (! nameArea().contains (e.getMouseDownPosition()) || e.getDistanceFromDragStart() < 6) return;
-    const int root = proc.dispRoot.load();
-    if (root < 0) return;
-    startChordDrag (this, lastNotes, juce::String (ohr::noteName (root)) + juce::String (ohr::chordSuffix (proc.dispMask.load())));
+    if (guideRoot < 0) return;
+    startChordDrag (this, hasChosen ? chosenNotes : lastNotes, juce::String (ohr::noteName (guideRoot)) + juce::String (ohr::chordSuffix (guideMask)));
 }
 
 void ChordScreen::mouseUp (const juce::MouseEvent& e)
@@ -692,8 +699,8 @@ void ChordScreen::mouseUp (const juce::MouseEvent& e)
         else { const auto k = tracker.guess(); st.setProperty ("guideKey", juce::String (k.tonic) + (k.minor ? ",m" : ",M"), nullptr); }
         repaint();
     }
-    else if (nameArea().contains (e.getPosition()) && ! lastNotes.empty())
-        proc.preview (lastNotes);
+    else if (nameArea().contains (e.getPosition()))
+        proc.preview (hasChosen ? chosenNotes : lastNotes);
 }
 
 void ChordScreen::chooseKey()
@@ -731,15 +738,15 @@ void ChordScreen::paint (juce::Graphics& g)
     g.setColour (Sx::dim);
     g.drawVerticalLine (330, 12.f, b.getBottom() - 12.f);
 
-    const int root = proc.dispRoot.load();
-    const uint32_t mask = proc.dispMask.load();
-    const bool held = proc.dispHeld.load();
+    const int root = guideRoot;
+    const uint32_t mask = guideMask;
+    const bool held = hasChosen || (proc.dispHeld.load() && proc.dispRoot.load() == guideRoot);
     const auto k = key();
     const int spelling = (k.minor ? ohr::keyPrefersFlats ((k.tonic + 3) % 12, 0) : ohr::keyPrefersFlats (k.tonic, 0)) ? 2 : 1;
 
     g.setFont (monoFont (11.f));
     g.setColour (Sx::dim);
-    g.drawText ("sonando", 14, 8, 200, 18, juce::Justification::centredLeft);
+    g.drawText (hasChosen ? U ("elegido  (manten\xc3\xa9 los botones marcados y toc\xc3\xa1 la tecla)") : juce::String ("sonando"), 14, 8, 316, 18, juce::Justification::centredLeft);
 
     if (root < 0)
     {
@@ -751,8 +758,8 @@ void ChordScreen::paint (juce::Graphics& g)
     {
         const juce::String rootName (ohr::noteName (root, spelling));
         const juce::String suffix (ohr::chordSuffix (mask));
-        int split = 0;
-        while (split < suffix.length() && juce::CharacterFunctions::isLetter (suffix[split])) ++split;
+        // grande: la nota (y la m de menor); el resto, chiquito arriba
+        const int split = (suffix.startsWith ("m") && ! suffix.startsWith ("maj")) ? 1 : 0;
         const auto bigPart = rootName + suffix.substring (0, split);
         const auto supPart = suffix.substring (split);
         float size = 124.f;
@@ -1608,16 +1615,18 @@ void OhRightChordsEditor::applyHints (const ohr::Suggestion* sg)
     keyboard.dots.clear();
     int base = 60;
     if (! chordScreen.lastNotes.empty()) base = juce::jlimit (48, 72, (chordScreen.lastNotes.front() / 12) * 12);
-    for (auto& c : chordScreen.cards)
-    {
-        if (! c.valid) continue;
-        const int note = base + c.sug.rootPc;
-        const bool chosen = sg != nullptr && &c.sug == sg;
-        if (sg != nullptr && ! chosen) continue;
-        bool exists = false;
-        for (auto& d : keyboard.dots) if (d.first == note) exists = true;
-        if (! exists) keyboard.dots.push_back ({ note, c.sug.level == 0 ? Sx::lime : c.sug.level == 1 ? Sx::text : juce::Colour (0xFFE8A078) });
-    }
+    auto colourOf = [] (int lv) { return lv == 0 ? Sx::lime : lv == 1 ? Sx::text : juce::Colour (0xFFE8A078); };
+    if (sg != nullptr)
+        keyboard.dots.push_back ({ base + sg->rootPc, colourOf (sg->level) }); // la tecla del acorde elegido
+    else
+        for (auto& c : chordScreen.cards)
+        {
+            if (! c.valid) continue;
+            const int note = base + c.sug.rootPc;
+            bool exists = false;
+            for (auto& d : keyboard.dots) if (d.first == note) exists = true;
+            if (! exists) keyboard.dots.push_back ({ note, colourOf (c.sug.level) });
+        }
     keyboard.repaint();
 }
 
