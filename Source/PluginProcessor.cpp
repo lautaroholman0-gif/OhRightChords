@@ -3,10 +3,6 @@
 
 using namespace ohr;
 
-static const int kZoneMap[13] = {
-    // nota relativa a C1 -> 0..3 tipo, 10..13 extensión, -1 nada (teclas negras)
-    kDim, -1, kMin, -1, kMaj, kSus, -1, 10 + kExt6, -1, 10 + kExtm7, -1, 10 + kExtM7, 10 + kExt9
-};
 
 juce::AudioProcessorValueTreeState::ParameterLayout OhRightChordsProcessor::createLayout()
 {
@@ -47,6 +43,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OhRightChordsProcessor::crea
     ps.push_back (std::make_unique<AudioParameterBool> (pid ("zone"), "Zona de control", true));
     ps.push_back (std::make_unique<AudioParameterChoice> (pid ("playStyle"), "Botones", StringArray { "Simple", "Avanzado", "Libre" }, 0));
     ps.push_back (std::make_unique<AudioParameterBool> (pid ("secret"), "Acordes secretos", true));
+    ps.push_back (std::make_unique<AudioParameterBool> (pid ("latch"), "Memoria", false));
     ps.push_back (std::make_unique<AudioParameterBool> (pid ("sound"), "Sonido", true));
     ps.push_back (std::make_unique<AudioParameterBool> (pid ("midiOut"), "MIDI out", true));
 
@@ -115,6 +112,9 @@ OhRightChordsProcessor::OhRightChordsProcessor()
     for (int i = 0; i < 4; ++i) bassSynth.addVoice (new BassVoice());
     pending.reserve (1024);
     active.reserve (32);
+    drainer.startTimerHz (25);
+    const int defMap[8] = { 36, 38, 40, 41, 43, 45, 47, 48 };
+    for (int i = 0; i < 8; ++i) noteMap[(size_t) i] = defMap[i];
 }
 
 bool OhRightChordsProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -149,6 +149,7 @@ OhRightChordsProcessor::Params OhRightChordsProcessor::readParams() const
         if (v (ID::types[i]) > 0.5f) p.typeMask |= (1 << i);
     p.playStyle = (int) v ("playStyle");
     p.secret = v ("secret") > 0.5f;
+    p.latch = v ("latch") > 0.5f;
     for (int i = 0; i < 4; ++i)
         if (v (ID::exts[i]) > 0.5f) p.ext |= (uint8_t) (1 << i);
     p.keyOn = v ("keyOn") > 0.5f;
@@ -179,13 +180,28 @@ double OhRightChordsProcessor::samplesPerStep (const Params& p) const
 
 void OhRightChordsProcessor::startChord (int note, int vel, juce::int64 t, const Params& p)
 {
-    int tmask = p.typeMask;
-    uint8_t ext = p.ext;
-    if (heldZoneMask != 0) tmask = heldZoneMask;
-    if (heldZoneExt != 0) ext = heldZoneExt;
+    const int hm = keyHeldMask | uiMaskNow, he = keyHeldExt | uiExtNow;
+    const bool anyHeld = (hm | he) != 0;
+    const bool useMem = p.latch && p.playStyle != 2;
+    int tmask = 0;
+    uint8_t ext = 0;
+    if (anyHeld)
+    {
+        // botones de mantener: manda lo que está apretado ahora
+        tmask = hm != 0 ? hm : (p.typeMask != 0 ? p.typeMask : (1 << kMaj)); // solo extensión: sobre el tipo base
+        ext = (uint8_t) he;
+    }
+    else if (useMem) { tmask = memMask; ext = (uint8_t) memExt; }
+    else if (p.playStyle != 2) { tmask = p.typeMask; ext = (uint8_t) p.ext; } // acorde base del preset
+    if (p.keyOn)
+    {
+        // en modo tonalidad el tipo solo manda mientras lo mantenés
+        tmask = keyHeldMask | uiMaskNow;
+        if (anyHeld) ext = (uint8_t) (keyHeldExt | uiExtNow);
+    }
 
     Chord c;
-    if (p.keyOn && heldZoneMask == 0)
+    if (p.keyOn && tmask == 0)
         c = keyChord (note, p.keyRoot, scales()[(size_t) p.scale], ext);
     else
     {
@@ -277,6 +293,22 @@ void OhRightChordsProcessor::startChord (int note, int vel, juce::int64 t, const
         arpNext = t;
         setArpSource (p, t);
     }
+}
+
+void OhRightChordsProcessor::heldChanged (juce::int64 t, const Params& p, bool pressed)
+{
+    const int hm = keyHeldMask | uiMaskNow, he = keyHeldExt | uiExtNow;
+    if (hm || he)
+    {
+        if (! combo) { combo = true; comboTypes = 0; comboExt = 0; }
+        comboTypes |= hm; comboExt |= he;
+        if (comboTypes) memMask = comboTypes;
+        memExt = comboExt;
+    }
+    else combo = false;
+
+    if (! active.empty() && p.playStyle >= 1 && (pressed || p.playStyle == 2))
+        retriggerAll (t, p);
 }
 
 void OhRightChordsProcessor::retriggerAll (juce::int64 t, const Params& p)
@@ -396,6 +428,7 @@ void OhRightChordsProcessor::dispatch (juce::int64 blockStart, int n, juce::Midi
             ++rc;
             auto on = juce::MidiMessage::noteOn (e.ch, e.note, (juce::uint8) e.vel);
             out.addEvent (on, pos); target.addEvent (on, pos);
+            if (! e.isBass && ! e.isPreview && recArmed.load()) pushRec (blockBeat + pos * beatsPerSample, e.note, true, e.chordId);
         }
         else
         {
@@ -404,6 +437,7 @@ void OhRightChordsProcessor::dispatch (juce::int64 blockStart, int n, juce::Midi
             {
                 auto off = juce::MidiMessage::noteOff (e.ch, e.note);
                 out.addEvent (off, pos); target.addEvent (off, pos);
+                if (! e.isBass && ! e.isPreview && recArmed.load()) pushRec (blockBeat + pos * beatsPerSample, e.note, false, e.chordId);
             }
         }
     }
@@ -430,11 +464,41 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
 
     keyboardState.processNextMidiBuffer (midi, 0, n, true);
 
+    double ppq = -1.0; bool playing = false;
     if (auto* ph = getPlayHead())
         if (auto pos = ph->getPosition())
+        {
             if (auto b = pos->getBpm()) bpm = *b;
+            if (auto q = pos->getPpqPosition()) ppq = *q;
+            playing = pos->getIsPlaying();
+        }
+    beatsPerSample = juce::jmax (20.0, bpm) / 60.0 / sr;
+    blockBeat = (playing && ppq >= 0.0) ? ppq : internalBeat;
+    internalBeat += n * beatsPerSample;
+    hostBeat = (playing && ppq >= 0.0) ? ppq : -1.0;
 
     const Params p = readParams();
+
+    // escuchar un acorde pedido desde la pantalla
+    if (previewSeq.load() != lastPreviewSeq)
+    {
+        lastPreviewSeq = previewSeq.load();
+        pending.erase (std::remove_if (pending.begin(), pending.end(), [] (const Pending& e) { return e.isPreview; }), pending.end());
+        if (sampleCounter < previewEnd)
+            for (int nn : previewSounding) pending.push_back ({ sampleCounter, -2, false, p.chCh, nn, 0, false, false, true });
+        previewSounding.clear();
+        const int cnt = juce::jlimit (0, 12, previewCount.load());
+        const auto len = (juce::int64) (sr * 0.9);
+        previewEnd = sampleCounter + len;
+        for (int i = 0; i < cnt; ++i)
+        {
+            const int nn = previewNotes[(size_t) i].load();
+            if (nn < 0 || nn > 127) continue;
+            pending.push_back ({ sampleCounter, -2, true, p.chCh, nn, (juce::uint8) 96, false, false, true });
+            pending.push_back ({ sampleCounter + len, -2, false, p.chCh, nn, 0, false, false, true });
+            previewSounding.push_back (nn);
+        }
+    }
 
     if (lastStyle != p.style)
     {
@@ -445,10 +509,19 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     juce::MidiBuffer out, chordsMidi, bassMidi;
     const juce::int64 blockStart = sampleCounter;
 
-    if (p.typeMask != lastUiMask || p.ext != lastUiExt)
+    if (p.typeMask != lastParamMask || p.ext != lastParamExt)
     {
-        lastUiMask = p.typeMask; lastUiExt = p.ext;
-        if (p.playStyle >= 1 && heldZoneMask == 0 && ! active.empty()) retriggerAll (blockStart, p);
+        lastParamMask = p.typeMask; lastParamExt = p.ext;
+        memMask = p.typeMask; memExt = p.ext;
+    }
+    {
+        const int um = uiHeldMask.load(), ue = uiHeldExt.load();
+        if (um != uiMaskNow || ue != uiExtNow)
+        {
+            const bool pressed = (um & ~uiMaskNow) || (ue & ~uiExtNow);
+            uiMaskNow = um; uiExtNow = ue;
+            heldChanged (blockStart, p, pressed);
+        }
     }
 
     for (const auto meta : midi)
@@ -457,34 +530,40 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         const juce::int64 t = blockStart + meta.samplePosition;
         advanceArp (t, p);
         const int note = msg.getNoteNumber();
-        const bool inZone = p.zone && note >= kZoneLow && note <= kZoneHigh;
+        int btn = -1;
+        if (p.zone && (msg.isNoteOn() || msg.isNoteOff()))
+            for (int i = 0; i < 8; ++i) if (noteMap[(size_t) i].load() == note) { btn = i; break; }
 
         if (msg.isNoteOn())
         {
-            if (inZone)
+            const int lt = learnTarget.load();
+            if (lt >= 0 && lt < 8)
             {
-                const int m = kZoneMap[note - kZoneLow];
-                zoneDown[(size_t) (note - kZoneLow)] = true;
-                if (m >= 0 && m < 4) heldZoneMask |= (1 << m);
-                else if (m >= 10) heldZoneExt |= (uint8_t) (1 << (m - 10));
-                if (m >= 0 && p.playStyle >= 1 && ! active.empty()) retriggerAll (t, p);
+                for (int i = 0; i < 8; ++i) if (i != lt && noteMap[(size_t) i].load() == note) noteMap[(size_t) i] = -1;
+                noteMap[(size_t) lt] = note;
+                learnTarget = -1;
+                ++mapVersion;
+                continue;
+            }
+            if (btn >= 0)
+            {
+                btnDown[(size_t) btn] = true;
+                keyHeldMask = 0; keyHeldExt = 0;
+                for (int i = 0; i < 8; ++i)
+                    if (btnDown[(size_t) i]) { if (i < 4) keyHeldMask |= 1 << i; else keyHeldExt |= 1 << (i - 4); }
+                heldChanged (t, p, true);
             }
             else startChord (note, msg.getVelocity(), t, p);
         }
         else if (msg.isNoteOff())
         {
-            if (inZone)
+            if (btn >= 0)
             {
-                zoneDown[(size_t) (note - kZoneLow)] = false;
-                heldZoneMask = 0; heldZoneExt = 0;
-                for (int i = 0; i < 13; ++i)
-                    if (zoneDown[(size_t) i])
-                    {
-                        const int m = kZoneMap[i];
-                        if (m >= 0 && m < 4) heldZoneMask |= (1 << m);
-                        else if (m >= 10) heldZoneExt |= (uint8_t) (1 << (m - 10));
-                    }
-                if (kZoneMap[note - kZoneLow] >= 0 && p.playStyle == 2 && ! active.empty()) retriggerAll (t, p);
+                btnDown[(size_t) btn] = false;
+                keyHeldMask = 0; keyHeldExt = 0;
+                for (int i = 0; i < 8; ++i)
+                    if (btnDown[(size_t) i]) { if (i < 4) keyHeldMask |= 1 << i; else keyHeldExt |= 1 << (i - 4); }
+                heldChanged (t, p, false);
             }
             else stopChord (note, t, p);
         }
@@ -501,8 +580,10 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     dispatch (blockStart, n, out, chordsMidi, bassMidi);
     sampleCounter += n;
 
-    zoneType = heldZoneMask;
-    zoneExt = heldZoneExt;
+    zoneType = keyHeldMask | uiMaskNow;
+    zoneExt = keyHeldExt | uiExtNow;
+    memMaskOut = memMask;
+    memExtOut = memExt;
     publishSounding();
 
     // ---- sonido ----
@@ -620,16 +701,204 @@ void OhRightChordsProcessor::setCurrentProgram (int index)
     apvts.state.setProperty ("presetName", U (pt.name), nullptr);
 }
 
+void OhRightChordsProcessor::preview (const std::vector<int>& notes)
+{
+    const int cnt = juce::jmin (12, (int) notes.size());
+    for (int i = 0; i < cnt; ++i) previewNotes[(size_t) i] = notes[(size_t) i];
+    previewCount = cnt;
+    ++previewSeq;
+}
+
+void OhRightChordsProcessor::pushRec (double beat, int note, bool on, int id)
+{
+    int s1, n1, s2, n2;
+    recFifo.prepareToWrite (1, s1, n1, s2, n2);
+    if (n1 > 0) recBuf[(size_t) s1] = { beat, note, on, id };
+    else if (n2 > 0) recBuf[(size_t) s2] = { beat, note, on, id };
+    recFifo.finishedWrite (n1 + n2);
+}
+
+void OhRightChordsProcessor::removeOverlaps (size_t keep)
+{
+    const auto k = take[keep];
+    std::vector<TakeChord> out;
+    for (size_t i = 0; i < take.size(); ++i)
+    {
+        if (i == keep) continue;
+        const auto& c = take[i];
+        auto c2 = c;
+        if (c2.start < k.start - 0.05)
+        {
+            if (c2.start + c2.len > k.start) c2.len = k.start - c2.start; // lo anterior se acorta
+            out.push_back (c2);
+            continue;
+        }
+        if (c2.start < k.start + k.len - 0.05) continue; // lo nuevo pisa lo que arranca adentro
+        out.push_back (c2);
+    }
+    out.push_back (k);
+    std::sort (out.begin(), out.end(), [] (const TakeChord& a, const TakeChord& b) { return a.start < b.start; });
+    take = out;
+}
+
+void OhRightChordsProcessor::drainRecorder()
+{
+    const int ready = recFifo.getNumReady();
+    if (ready == 0) return;
+    int s1, n1, s2, n2;
+    recFifo.prepareToRead (ready, s1, n1, s2, n2);
+    std::vector<RecEvent> evs;
+    for (int i = 0; i < n1; ++i) evs.push_back (recBuf[(size_t) (s1 + i)]);
+    for (int i = 0; i < n2; ++i) evs.push_back (recBuf[(size_t) (s2 + i)]);
+    recFifo.finishedRead (n1 + n2);
+
+    const juce::ScopedLock sl (takeLock);
+    auto findRec = [this] (int rid) { for (int i = 0; i < (int) take.size(); ++i) if (take[(size_t) i].recId == rid) return i; return -1; };
+    for (auto& ev : evs)
+    {
+        const int rid = ev.id + 1; // ids de acorde del motor (siempre >= 0)
+        auto it = openChords.find (rid);
+        if (ev.on)
+        {
+            int idx = it != openChords.end() ? findRec (rid) : -1;
+            if (idx < 0)
+            {
+                if (takeOrigin < 0 || ev.beat < takeOrigin)
+                {
+                    double end = 0;
+                    for (auto& t : take) end = juce::jmax (end, t.start + t.len);
+                    takeOrigin = std::floor (ev.beat / 4.0) * 4.0 - std::ceil (end / 4.0 - 0.01) * 4.0; // sigue después de lo que ya hay
+                }
+                TakeChord c;
+                c.start = juce::jmax (0.0, ev.beat - takeOrigin);
+                c.len = 0.25;
+                c.recId = rid;
+                const int root = dispRoot.load();
+                c.name = root >= 0 ? juce::String (ohr::noteName (root)) + juce::String (ohr::chordSuffix (dispMask.load())) : juce::String();
+                take.push_back (c);
+                idx = (int) take.size() - 1;
+                openChords[rid] = { ev.beat, {} };
+                it = openChords.find (rid);
+            }
+            auto& c = take[(size_t) idx];
+            if (std::find (c.notes.begin(), c.notes.end(), ev.note) == c.notes.end()) c.notes.push_back (ev.note);
+            std::sort (c.notes.begin(), c.notes.end());
+            it->second.second.push_back (ev.note);
+        }
+        else if (it != openChords.end())
+        {
+            auto& sounding = it->second.second;
+            sounding.erase (std::remove (sounding.begin(), sounding.end(), ev.note), sounding.end());
+            const int idx = findRec (rid);
+            if (idx >= 0) take[(size_t) idx].len = juce::jmax (take[(size_t) idx].len, ev.beat - it->second.first);
+            if (sounding.empty())
+            {
+                if (idx >= 0) { take[(size_t) idx].recId = 0; removeOverlaps ((size_t) idx); }
+                openChords.erase (it);
+            }
+        }
+    }
+    ++takeVersion;
+}
+
+void OhRightChordsProcessor::takeAdd (TakeChord c)
+{
+    const juce::ScopedLock sl (takeLock);
+    take.push_back (c);
+    removeOverlaps (take.size() - 1);
+    ++takeVersion;
+}
+
+void OhRightChordsProcessor::takeRemove (int index)
+{
+    const juce::ScopedLock sl (takeLock);
+    if (index >= 0 && index < (int) take.size()) take.erase (take.begin() + index);
+    ++takeVersion;
+}
+
+void OhRightChordsProcessor::takeClear()
+{
+    const juce::ScopedLock sl (takeLock);
+    take.clear();
+    openChords.clear();
+    takeOrigin = -1;
+    ++takeVersion;
+}
+
+juce::File OhRightChordsProcessor::takeToMidiFile()
+{
+    juce::MidiMessageSequence seq;
+    {
+        const juce::ScopedLock sl (takeLock);
+        for (auto& c : take)
+            for (int nn : c.notes)
+            {
+                seq.addEvent (juce::MidiMessage::noteOn (1, nn, (juce::uint8) 100), c.start * 960.0);
+                seq.addEvent (juce::MidiMessage::noteOff (1, nn), (c.start + c.len) * 960.0 - 1.0);
+            }
+    }
+    seq.updateMatchedPairs();
+    juce::MidiFile mf;
+    mf.setTicksPerQuarterNote (960);
+    mf.addTrack (seq);
+    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("OhRightChords");
+    dir.createDirectory();
+    auto f = dir.getChildFile ("Toma OhRightChords.mid");
+    f.deleteFile();
+    juce::FileOutputStream out (f);
+    if (out.openedOk()) mf.writeTo (out);
+    return f;
+}
+
 void OhRightChordsProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
-    if (auto xml = apvts.copyState().createXml()) copyXmlToBinary (*xml, dest);
+    juce::StringArray m;
+    for (auto& n : noteMap) m.add (juce::String (n.load()));
+    apvts.state.setProperty ("map", m.joinIntoString (","), nullptr);
+    auto st = apvts.copyState();
+    st.removeChild (st.getChildWithName ("TAKE"), nullptr);
+    juce::ValueTree tk ("TAKE");
+    {
+        const juce::ScopedLock sl (takeLock);
+        for (auto& c : take)
+        {
+            juce::ValueTree e ("C");
+            juce::StringArray ns; for (int nn : c.notes) ns.add (juce::String (nn));
+            e.setProperty ("s", c.start, nullptr); e.setProperty ("l", c.len, nullptr);
+            e.setProperty ("n", ns.joinIntoString (","), nullptr); e.setProperty ("name", c.name, nullptr);
+            tk.appendChild (e, nullptr);
+        }
+    }
+    st.appendChild (tk, nullptr);
+    if (auto xml = st.createXml()) copyXmlToBinary (*xml, dest);
 }
 
 void OhRightChordsProcessor::setStateInformation (const void* data, int size)
 {
     if (auto xml = getXmlFromBinary (data, size))
         if (xml->hasTagName (apvts.state.getType()))
+        {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+            auto m = juce::StringArray::fromTokens (apvts.state.getProperty ("map").toString(), ",", "");
+            if (m.size() == 8) for (int i = 0; i < 8; ++i) noteMap[(size_t) i] = m[i].getIntValue();
+            ++mapVersion;
+            auto tk = apvts.state.getChildWithName ("TAKE");
+            if (tk.isValid())
+            {
+                const juce::ScopedLock sl (takeLock);
+                take.clear();
+                for (auto e : tk)
+                {
+                    TakeChord c;
+                    c.start = e.getProperty ("s"); c.len = e.getProperty ("l"); c.name = e.getProperty ("name").toString();
+                    for (auto& t : juce::StringArray::fromTokens (e.getProperty ("n").toString(), ",", "")) c.notes.push_back (t.getIntValue());
+                    take.push_back (c);
+                }
+                takeOrigin = 0;
+                apvts.state.removeChild (tk, nullptr);
+                ++takeVersion;
+            }
+        }
 }
 
 juce::AudioProcessorEditor* OhRightChordsProcessor::createEditor() { return new OhRightChordsEditor (*this); }

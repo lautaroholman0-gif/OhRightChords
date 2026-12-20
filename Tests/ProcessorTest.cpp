@@ -211,7 +211,7 @@ int main()
 
         // captura de la interfaz con el preset Nitro Dream
         p.setCurrentProgram (1);
-        { Run r { p }; r.on (57); for (int k = 0; k < 10; ++k) r.block(); }
+        { Run r { p }; r.on (57); for (int k = 0; k < 10; ++k) r.block(); r.off (57); for (int k = 0; k < 10; ++k) r.block(); }
         std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
         ed->setBounds (0, 0, ed->getWidth(), ed->getHeight());
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.f);
@@ -224,10 +224,36 @@ int main()
             juce::PNGImageFormat().writeImageToStream (im, fos);
         };
         juce::ignoreUnused (img);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (700);
-        shot ("ui.png");
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        shot ("ui_vacio.png");
+        // tocar una progresión grabando: Am9  Fmaj7  Dm9  E7  y quedarse en Am9
+        {
+            p.recArmed = true;
+            Run r { p };
+            struct Ch { int note, mask, ext; } prog[5] = { { 57, 1 << ohr::kMin, 1 << ohr::kExt9 }, { 53, 1 << ohr::kMaj, 1 << ohr::kExtM7 },
+                                                           { 50, 1 << ohr::kMin, 1 << ohr::kExt9 }, { 52, 1 << ohr::kMaj, 1 << ohr::kExtm7 },
+                                                           { 57, 1 << ohr::kMin, 1 << ohr::kExt9 } };
+            const int perBar = (int) (48000.0 * 2.0 / 512.0); // 1 compás a 120
+            for (int i = 0; i < 5; ++i)
+            {
+                p.uiHeldMask = prog[i].mask; p.uiHeldExt = prog[i].ext;
+                r.block(); r.on (prog[i].note);
+                for (int k = 0; k < perBar - 2; ++k) r.block();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (120);
+                if (i < 4) { r.off (prog[i].note); r.block(); }
+            }
+            p.recArmed = false;
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) oe->selectFirstSuggestion();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+            shot ("ui.png");
+            { const juce::ScopedLock sl (p.takeLock); for (auto& c : p.take) std::printf ("  toma %.2f +%.2f %s (%d)\n", c.start, c.len, c.name.toRawUTF8(), (int) c.notes.size()); expect (p.take.size() >= 4, "la toma grabo los acordes: " + juce::String ((int) p.take.size())); }
+            r.off (57); r.block();
+            p.uiHeldMask = 0; p.uiHeldExt = 0; r.block();
+        }
         p.setCurrentProgram (9);
-        if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) { oe->showPage (1); juce::MessageManager::getInstance()->runDispatchLoopUntil (200); shot ("ui_sinte.png"); }
+        if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) { oe->showPage (1); juce::MessageManager::getInstance()->runDispatchLoopUntil (200); shot ("ui_ajustes.png");
+            oe->showPage (2); juce::MessageManager::getInstance()->runDispatchLoopUntil (200); shot ("ui_sinte.png"); oe->showPage (0); }
         std::printf ("capturas listas\n");
         ed.reset();
         p.releaseResources();

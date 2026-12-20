@@ -103,9 +103,15 @@ private:
 class PadButton : public juce::Button
 {
 public:
-    explicit PadButton (const juce::String& t) : juce::Button (t) { setClickingTogglesState (true); }
+    PadButton (const juce::String& t, int idx) : juce::Button (t), index (idx) {}
     void paintButton (juce::Graphics&, bool over, bool down) override;
-    bool zoneHeld = false, dimmed = false;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    std::function<void (int, bool)> onHold;   // (botón, apretado)
+    std::function<void (int)> onLearnClick;
+    int index;
+    bool lit = false, zoneHeld = false, dimmed = false, hint = false, learning = false, learnTarget = false;
+    juce::String keyName;
 };
 
 class DotToggle : public juce::Button
@@ -115,7 +121,21 @@ public:
     void paintButton (juce::Graphics&, bool over, bool down) override;
 };
 
-// pantalla de la página Tocar: el acorde
+// tarjeta de sugerencia: se toca, se escucha y se arrastra a la toma
+class SuggestionCard : public juce::Component
+{
+public:
+    SuggestionCard() { setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    ohr::Suggestion sug;
+    std::vector<int> notes;
+    bool selected = false, valid = false;
+    std::function<void (SuggestionCard&)> onPick;
+};
+
+// pantalla principal: acorde que suena + qué puede seguir
 class ChordScreen : public juce::Component
 {
 public:
@@ -123,14 +143,67 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override { dragging = false; }
+    void mouseUp (const juce::MouseEvent&) override;
     void tick();
-    ChoicePopup sound;
-private:
-    juce::Rectangle<int> dragArea() const;
-    OhRightChordsProcessor& proc;
+    std::vector<int> notesFor (int rootPc, int mask, int ext) const;
+    std::array<SuggestionCard, 9> cards;
+    std::function<void (const ohr::Suggestion*)> onSelect;
+    const ohr::Suggestion* selected() const;
+    ohr::KeyGuess key() const;
     std::vector<int> lastNotes;
+private:
+    juce::Rectangle<int> nameArea() const { return { 14, 30, 300, 170 }; }
+    juce::Rectangle<int> exportArea() const { return { 14, getHeight() - 28, 170, 20 }; }
+    juce::Rectangle<int> fixArea() const;
+    void refreshSuggestions();
+    OhRightChordsProcessor& proc;
+    ohr::KeyTracker tracker;
+    int lastRoot = -2; uint32_t lastMask = 0; int selIndex = -1;
+    juce::String lastSig;
     bool dragging = false;
+};
+
+// la toma: línea de tiempo de compases donde caen los acordes
+class TakeStrip : public juce::Component, public juce::DragAndDropTarget
+{
+public:
+    explicit TakeStrip (OhRightChordsProcessor& p);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    bool isInterestedInDragSource (const SourceDetails&) override;
+    void itemDragEnter (const SourceDetails& d) override { itemDragMove (d); }
+    void itemDragMove (const SourceDetails&) override;
+    void itemDragExit (const SourceDetails&) override { dropBeat = -1; repaint(); }
+    void itemDropped (const SourceDetails&) override;
+    void tick();
+    Bracket recBtn { U ("\xe2\x97\x8f grabar"), 12.f }, clearBtn { "borrar", 12.f }, exportBtn { "arrastrar toma", 12.f };
+private:
+    juce::Rectangle<float> lane() const { return { 0.f, 30.f, (float) getWidth(), (float) getHeight() - 30.f }; }
+    double bars() const;
+    double beatAt (float x) const;
+    int chordAt (juce::Point<int>) const;
+    OhRightChordsProcessor& proc;
+    std::vector<TakeChord> view;
+    int lastVersion = -1;
+    double dropBeat = -1, playBeat = -1;
+    bool exporting = false;
+};
+
+// selector de preset en la cabecera: < nombre >
+class PresetNav : public juce::Component
+{
+public:
+    explicit PresetNav (OhRightChordsProcessor& p);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseUp (const juce::MouseEvent&) override;
+private:
+    void step (int dir);
+    OhRightChordsProcessor& proc;
+    Bracket prev { "<" }, next { ">" };
 };
 
 // pantalla de la página Sinte: filtro y envolventes
@@ -183,7 +256,9 @@ public:
         : juce::MidiKeyboardComponent (p.keyboardState, horizontalKeyboard), proc (p) {}
     void drawWhiteNote (int note, juce::Graphics&, juce::Rectangle<float>, bool down, bool over, juce::Colour, juce::Colour) override;
     void drawBlackNote (int note, juce::Graphics&, juce::Rectangle<float>, bool down, bool over, juce::Colour) override;
+    std::vector<std::pair<int, juce::Colour>> dots; // sugerencias marcadas en el piano
 private:
+    void drawDot (int note, juce::Graphics&, juce::Rectangle<float>);
     bool lit (int note) const;
     bool inZone (int note) const;
     OhRightChordsProcessor& proc;
@@ -197,8 +272,14 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void showPage (int p);
+    void selectFirstSuggestion() { for (auto& c : chordScreen.cards) if (c.valid) { c.onPick (c); break; } }
+    bool shouldDropFilesWhenDraggedExternally (const juce::DragAndDropTarget::SourceDetails&, juce::StringArray& files, bool& canMove) override;
 
 private:
+    void applyHints (const ohr::Suggestion*);
+    void updateKeyNames();
+    int uiMask = 0, uiExt = 0, lastMapVersion = -1;
+    ChoicePopup soundSel;
     void timerCallback() override;
     void buildTexture();
     void label (juce::Graphics&, int x, int y, const juce::String&);
@@ -208,9 +289,13 @@ private:
     SchemLookAndFeel lnf;
     juce::Image texture;
     int page = 0;
-    std::vector<juce::Component*> pages[2];
+    std::vector<juce::Component*> pages[3];
 
-    Bracket tabTocar { "tocar" }, tabSinte { "sinte" };
+    Bracket tabTocar { "tocar" }, tabSinte { "sinte" }, settingsBtn { "ajustes" }, backBtn { "volver" }, learnBtn { "aprender teclas", 11.f };
+    PresetNav presetNav;
+    TakeStrip takeStrip;
+    bool learning = false;
+    int lastMemMask = -1, lastMemExt = -1;
     DotToggle soundDot { "sonido" }, midiDot { "midi out" };
     PresetList presets;
     ChordScreen chordScreen;
@@ -218,7 +303,8 @@ private:
 
     // tocar
     std::array<std::unique_ptr<PadButton>, 8> pads;
-    Bracket zoneBtn { "zona", 10.f }, secretBtn { "secretos", 10.f }, keyOnBtn { "tonalidad", 11.f }, twoOct { "2 oct", 11.f };
+    Bracket zoneBtn { "teclas de botones", 11.f }, secretBtn { "acordes secretos", 11.f }, latchBtn { "memoria", 11.f },
+            keyOnBtn { "tonalidad", 11.f }, twoOct { "2 oct", 11.f };
     ChoicePopup keyRoot, scale, delayTime;
     ChoiceRow styleRow, rateRow, patternRow, bassRow, playRow;
     Dial voicing, transpose, octave, volume, speed, chorus, delay, repeat, reverb, tone, attack, release, bassOct, bassVol;

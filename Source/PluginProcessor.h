@@ -5,6 +5,8 @@
 #include "ChordEngine.h"
 #include "SynthEngine.h"
 #include "Patches.h"
+#include "ChordGuide.h"
+#include <map>
 
 inline juce::String U (const char* utf8) { return juce::String::fromUTF8 (utf8); }
 
@@ -14,6 +16,9 @@ namespace ID
     static const char* types[4] = { "dim", "min", "maj", "sus" };
     static const char* exts[4]  = { "ext6", "extm7", "extM7", "ext9" };
 }
+
+// un acorde dentro de la toma (tiempos en negras desde el inicio de la toma)
+struct TakeChord { double start = 0, len = 4; std::vector<int> notes; juce::String name; int recId = 0; };
 
 class OhRightChordsProcessor : public juce::AudioProcessor
 {
@@ -56,13 +61,32 @@ public:
     std::atomic<uint64_t> dispNotesLo { 0 }, dispNotesHi { 0 };
     std::atomic<int> zoneType { 0 }; // máscara de tipos apretados en la zona
     std::atomic<int> zoneExt { 0 };
+    std::atomic<int> memMaskOut { 0 }, memExtOut { 0 };      // acorde en memoria (lo que se ve prendido)
+    std::atomic<int> uiHeldMask { 0 }, uiHeldExt { 0 };      // botones apretados en pantalla
+    std::array<std::atomic<int>, 8> noteMap;                 // tecla/pad de cada botón
+    std::atomic<int> learnTarget { -1 };
+    std::atomic<int> mapVersion { 0 };
 
     static constexpr int kZoneLow = 36, kZoneHigh = 48; // C1..C2 (nombres de Ableton)
+
+    // ---- grabador de toma ----
+    std::atomic<bool> recArmed { false };
+    std::atomic<double> hostBeat { -1.0 };
+    juce::CriticalSection takeLock;
+    std::vector<TakeChord> take;           // protegido por takeLock
+    std::atomic<int> takeVersion { 0 };
+    void takeAdd (TakeChord c);
+    void takeRemove (int index);
+    void takeClear();
+    juce::File takeToMidiFile();
+
+    // ---- escuchar un acorde (sugerencias, toma) ----
+    void preview (const std::vector<int>& notes);
 
 private:
     struct Params
     {
-        int typeMask = 0; uint8_t ext = 0; int playStyle = 0; bool secret = true;
+        int typeMask = 0; uint8_t ext = 0; int playStyle = 0; bool secret = true, latch = true;
         bool keyOn = false; int keyRoot = 0, scale = 0;
         int voicing = 0, octave = 0, transpose = 0;
         int style = 0; float speed = 0.5f; int rate = 3; int pattern = 0;
@@ -80,13 +104,35 @@ private:
     struct Pending
     {
         juce::int64 time; int chordId; bool on; int ch; int note; juce::uint8 vel; bool isArp; bool isBass;
+        bool isPreview = false;
     };
+    struct RecEvent { double beat; int note; bool on; int id; };
+    juce::AbstractFifo recFifo { 4096 };
+    std::array<RecEvent, 4096> recBuf {};
+    void pushRec (double beat, int note, bool on, int id);
+    void drainRecorder();
+    void removeOverlaps (size_t keep);
+    struct Drainer : juce::Timer
+    {
+        explicit Drainer (OhRightChordsProcessor& o) : owner (o) {}
+        void timerCallback() override { owner.drainRecorder(); }
+        OhRightChordsProcessor& owner;
+    } drainer { *this };
+    std::map<int, std::pair<double, std::vector<int>>> openChords; // id del acorde -> (inicio, notas sonando)
+    double takeOrigin = -1;
+    double blockBeat = 0, beatsPerSample = 0, internalBeat = 0;
+    std::array<std::atomic<int>, 12> previewNotes {};
+    std::atomic<int> previewCount { 0 }, previewSeq { 0 };
+    int lastPreviewSeq = 0;
+    juce::int64 previewEnd = 0;
+    std::vector<int> previewSounding;
 
     Params readParams() const;
     void startChord (int note, int vel, juce::int64 t, const Params& p);
     void stopChord (int note, juce::int64 t, const Params& p);
     void stopAll (juce::int64 t);
     void retriggerAll (juce::int64 t, const Params& p);
+    void heldChanged (juce::int64 t, const Params& p, bool pressed);
     void advanceArp (juce::int64 until, const Params& p);
     void setArpSource (const Params& p, juce::int64 t);
     double samplesPerStep (const Params& p) const;
@@ -100,9 +146,11 @@ private:
     juce::int64 sampleCounter = 0;
     double sr = 44100.0, bpm = 120.0;
 
-    int heldZoneMask = 0; uint8_t heldZoneExt = 0;
-    int lastUiMask = -1; int lastUiExt = -1;
-    std::array<bool, 13> zoneDown {};
+    int keyHeldMask = 0, keyHeldExt = 0, uiMaskNow = 0, uiExtNow = 0;
+    int memMask = 1 << ohr::kMaj, memExt = 0, comboTypes = 0, comboExt = 0;
+    bool combo = false;
+    int lastParamMask = -1, lastParamExt = -1;
+    std::array<bool, 8> btnDown {};
 
     // arpegiador
     bool arpOn = false; int arpChordId = 0; std::vector<int> arpSeq; int arpIdx = 0; int arpDir = 1;

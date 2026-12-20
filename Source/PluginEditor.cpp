@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#include <set>
 
 using namespace ohr;
 
@@ -391,32 +392,63 @@ void Dial::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-void PadButton::paintButton (juce::Graphics& g, bool over, bool down)
+void PadButton::mouseDown (const juce::MouseEvent& e)
 {
-    const auto b = getLocalBounds().toFloat();
+    juce::Button::mouseDown (e);
+    if (learning) { if (onLearnClick) onLearnClick (index); return; }
+    if (onHold) onHold (index, true);
+}
+
+void PadButton::mouseUp (const juce::MouseEvent& e)
+{
+    juce::Button::mouseUp (e);
+    if (! learning && onHold) onHold (index, false);
+}
+
+void PadButton::paintButton (juce::Graphics& g, bool over, bool)
+{
+    auto b = getLocalBounds().toFloat();
+    auto keyArea = b.removeFromBottom (16.f);
     const auto c = b.getCentre();
-    const float r = juce::jmin (b.getWidth(), b.getHeight()) * 0.5f - 4.f;
-    const float alpha = (dimmed && ! zoneHeld) ? 0.35f : 1.f;
-    const bool on = getToggleState() || zoneHeld;
+    const float r = juce::jmin (b.getWidth(), b.getHeight()) * 0.5f - 5.f;
+    const float alpha = dimmed && ! zoneHeld ? 0.35f : 1.f;
+    const bool on = zoneHeld;               // solo mientras está apretado
     if (on)
     {
-        g.setColour (Sx::lime.withAlpha (alpha));
-        g.fillEllipse (c.x - r + 2.f, c.y - r + 2.f, (r - 2.f) * 2.f, (r - 2.f) * 2.f);
+        g.setColour (Sx::lime);
+        g.fillEllipse (c.x - r + 3.f, c.y - r + 3.f, (r - 3.f) * 2.f, (r - 3.f) * 2.f);
     }
-    else if (over || down)
+    else if (over)
     {
-        g.setColour (Sx::limeFill.withAlpha (down ? 1.f : 0.5f));
-        g.fillEllipse (c.x - r + 2.f, c.y - r + 2.f, (r - 2.f) * 2.f, (r - 2.f) * 2.f);
+        g.setColour (Sx::limeFill.withAlpha (0.45f));
+        g.fillEllipse (c.x - r + 3.f, c.y - r + 3.f, (r - 3.f) * 2.f, (r - 3.f) * 2.f);
     }
-    dottedRing (g, c, r, 28, 2.f, Sx::line.withAlpha (alpha));
-    if (zoneHeld)
+    dottedRing (g, c, r, 36, 2.f, Sx::line.withAlpha (alpha));
+    if (hint && ! on)
     {
-        g.setColour (Sx::text);
-        g.drawEllipse (c.x - r - 3.f, c.y - r - 3.f, (r + 3.f) * 2.f, (r + 3.f) * 2.f, 1.5f);
+        g.setColour (Sx::lime);
+        g.drawEllipse (c.x - r - 4.f, c.y - r - 4.f, (r + 4.f) * 2.f, (r + 4.f) * 2.f, 1.6f);
+    }
+    if (lit && ! on) // memoria (si está prendida en ajustes): un punto chico, no el botón entero
+    {
+        g.setColour (Sx::lime);
+        g.fillEllipse (c.x - 3.f, c.y + r * 0.55f - 3.f, 6.f, 6.f);
     }
     g.setColour ((on ? Sx::dark : Sx::text).withMultipliedAlpha (alpha));
-    g.setFont (monoFont (13.f, on));
-    g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
+    g.setFont (monoFont (17.f, on));
+    g.drawText (getButtonText(), b, juce::Justification::centred);
+
+    g.setFont (monoFont (10.f));
+    if (learning)
+    {
+        g.setColour (learnTarget ? Sx::lime : Sx::dim);
+        g.drawText (learnTarget ? U ("toc\xc3\xa1 una tecla") : "[ " + keyName + " ]", keyArea, juce::Justification::centred);
+    }
+    else
+    {
+        g.setColour (Sx::dim);
+        g.drawText ("[ " + keyName + " ]", keyArea, juce::Justification::centred);
+    }
 }
 
 void DotToggle::paintButton (juce::Graphics& g, bool over, bool)
@@ -431,19 +463,148 @@ void DotToggle::paintButton (juce::Graphics& g, bool over, bool)
 }
 
 //==============================================================================
-ChordScreen::ChordScreen (OhRightChordsProcessor& p) : sound (p.apvts, "preset", 12.f), proc (p)
+static const char* solfeo[12] = { "do", "do#", "re", "mib", "mi", "fa", "fa#", "sol", "lab", "la", "sib", "si" };
+
+static juce::Colour levelColour (int level)
 {
-    addAndMakeVisible (sound);
+    return level == 0 ? Sx::lime : level == 1 ? Sx::text : juce::Colour (0xFFE8A078);
 }
+
+static juce::String chordDesc (const std::vector<int>& notes, const juce::String& name)
+{
+    juce::StringArray ns;
+    for (int n : notes) ns.add (juce::String (n));
+    return "chord|" + ns.joinIntoString (",") + "|" + name;
+}
+
+static void startChordDrag (juce::Component* from, const std::vector<int>& notes, const juce::String& name)
+{
+    if (notes.empty()) return;
+    if (auto* dc = juce::DragAndDropContainer::findParentDragContainerFor (from))
+        if (! dc->isDragAndDropActive())
+        {
+            juce::Image img (juce::Image::ARGB, 120, 34, true);
+            juce::Graphics g (img);
+            g.setColour (Sx::dark.withAlpha (0.9f));
+            g.fillRect (0, 0, 120, 34);
+            g.setColour (Sx::lime);
+            g.drawRect (0, 0, 120, 34, 1);
+            g.setFont (tallFont (26.f));
+            g.drawText (name, 8, 2, 110, 30, juce::Justification::centredLeft);
+            dc->startDragging (chordDesc (notes, name), from, juce::ScaledImage (img));
+        }
+}
+
+//==============================================================================
+void SuggestionCard::paint (juce::Graphics& g)
+{
+    if (! valid) return;
+    auto b = getLocalBounds().toFloat();
+    const auto col = levelColour (sug.level);
+    if (selected)
+    {
+        g.setColour (Sx::limeFill.withAlpha (0.55f));
+        g.fillRect (b);
+        g.setColour (col);
+        g.drawRect (b, 1.f);
+    }
+    else if (isMouseOver())
+    {
+        g.setColour (Sx::dim);
+        g.drawRect (b, 1.f);
+    }
+    b.reduce (10.f, 4.f);
+    g.setColour (col);
+    g.setFont (tallFont (27.f));
+    g.drawText (U (sug.name.c_str()), b.removeFromLeft (b.getWidth() * 0.5f), juce::Justification::centredLeft);
+    g.setFont (monoFont (11.f, true));
+    g.drawText (U (sug.roman.c_str()), b.removeFromTop (b.getHeight() * 0.5f), juce::Justification::bottomRight);
+    g.setColour (Sx::dim);
+    g.setFont (monoFont (10.f));
+    g.drawText (U (sug.how.c_str()), b, juce::Justification::topRight);
+}
+
+void SuggestionCard::mouseUp (const juce::MouseEvent& e)
+{
+    if (valid && ! e.mouseWasDraggedSinceMouseDown() && onPick) onPick (*this);
+}
+
+void SuggestionCard::mouseDrag (const juce::MouseEvent& e)
+{
+    if (valid && e.getDistanceFromDragStart() > 6) startChordDrag (this, notes, U (sug.name.c_str()));
+}
+
+//==============================================================================
+ChordScreen::ChordScreen (OhRightChordsProcessor& p) : proc (p)
+{
+    for (auto& c : cards)
+    {
+        addChildComponent (c);
+        c.onPick = [this] (SuggestionCard& card)
+        {
+            const int idx = (int) (&card - cards.data());
+            selIndex = (selIndex == idx) ? -1 : idx;
+            for (int i = 0; i < 9; ++i) { cards[(size_t) i].selected = (i == selIndex); cards[(size_t) i].repaint(); }
+            if (selIndex >= 0) proc.preview (card.notes);
+            if (onSelect) onSelect (selected());
+        };
+    }
+}
+
+const ohr::Suggestion* ChordScreen::selected() const
+{
+    return selIndex >= 0 && cards[(size_t) selIndex].valid ? &cards[(size_t) selIndex].sug : nullptr;
+}
+
+ohr::KeyGuess ChordScreen::key() const
+{
+    const auto fixedStr = proc.apvts.state.getProperty ("guideKey").toString();
+    if (fixedStr.isNotEmpty())
+        return { fixedStr.upToFirstOccurrenceOf (",", false, false).getIntValue(), fixedStr.endsWith ("m") };
+    return tracker.guess();
+}
+
+juce::Rectangle<int> ChordScreen::fixArea() const { return { getWidth() - 110, 6, 100, 22 }; }
 
 void ChordScreen::resized()
 {
-    sound.setBounds (90, 8, sound.idealWidth(), 22);
+    const int x0 = 344, colW = (getWidth() - x0 - 14) / 3;
+    for (int col = 0; col < 3; ++col)
+        for (int row = 0; row < 3; ++row)
+            cards[(size_t) (col * 3 + row)].setBounds (x0 + col * colW, 62 + row * 52, colW - 8, 48);
 }
 
-juce::Rectangle<int> ChordScreen::dragArea() const
+std::vector<int> ChordScreen::notesFor (int rootPc, int mask, int ext) const
 {
-    return { getWidth() - 160, getHeight() - 30, 148, 22 };
+    auto& a = proc.apvts;
+    auto val = [&a] (const char* id) { return (int) a.getRawParameterValue (id)->load(); };
+    auto iv = ohr::typeMaskIntervals (mask, (uint8_t) ext, val ("secret") != 0);
+    const int base = 48 + rootPc + val ("transpose") + 12 * val ("octave");
+    std::vector<int> notes;
+    for (int i : iv) notes.push_back (juce::jlimit (0, 127, base + i));
+    ohr::applyVoicing (notes, val ("voicing"));
+    return notes;
+}
+
+void ChordScreen::refreshSuggestions()
+{
+    const int root = proc.dispRoot.load();
+    const bool secret = proc.apvts.getRawParameterValue ("secret")->load() > 0.5f;
+    std::vector<ohr::Suggestion> sugs;
+    if (root >= 0) sugs = ohr::suggest (root, proc.dispMask.load(), key(), secret);
+    int count[3] = { 0, 0, 0 };
+    for (auto& c : cards) c.valid = false;
+    for (auto& sg : sugs)
+    {
+        const int lv = juce::jlimit (0, 2, sg.level);
+        if (count[lv] >= 3) continue;
+        auto& c = cards[(size_t) (lv * 3 + count[lv]++)];
+        c.sug = sg; c.valid = true;
+        c.notes = notesFor (sg.rootPc, sg.typeMask, sg.ext);
+    }
+    selIndex = -1;
+    for (auto& c : cards) { c.selected = false; c.setVisible (c.valid); c.repaint(); }
+    if (onSelect) onSelect (nullptr);
 }
 
 void ChordScreen::tick()
@@ -453,35 +614,41 @@ void ChordScreen::tick()
     for (int n = 0; n < 128; ++n)
         if (n < 64 ? ((lo >> n) & 1ull) : ((hi >> (n - 64)) & 1ull)) now.push_back (n);
     if (! now.empty()) lastNotes = now;
+
+    const int root = proc.dispRoot.load();
+    const uint32_t mask = proc.dispMask.load();
+    const auto sig = proc.apvts.state.getProperty ("guideKey").toString() + juce::String (proc.apvts.getRawParameterValue ("secret")->load());
+    if (root >= 0 && proc.dispHeld.load() && (root != lastRoot || mask != lastMask))
+    {
+        lastRoot = root; lastMask = mask;
+        tracker.addChord (root, mask);
+        refreshSuggestions();
+    }
+    else if (sig != lastSig && root >= 0) refreshSuggestions();
+    lastSig = sig;
     repaint();
 }
 
 void ChordScreen::mouseDrag (const juce::MouseEvent& e)
 {
-    if (dragging || lastNotes.empty() || ! dragArea().contains (e.getMouseDownPosition())) return;
-    dragging = true;
+    if (! nameArea().contains (e.getMouseDownPosition()) || e.getDistanceFromDragStart() < 6) return;
     const int root = proc.dispRoot.load();
-    const juce::String name = root >= 0 ? juce::String (noteName (root)) + juce::String (chordSuffix (proc.dispMask.load())) : "acorde";
+    if (root < 0) return;
+    startChordDrag (this, lastNotes, juce::String (ohr::noteName (root)) + juce::String (ohr::chordSuffix (proc.dispMask.load())));
+}
 
-    juce::MidiMessageSequence seq;
-    for (int n : lastNotes)
+void ChordScreen::mouseUp (const juce::MouseEvent& e)
+{
+    if (e.mouseWasDraggedSinceMouseDown()) return;
+    if (fixArea().contains (e.getPosition()))
     {
-        seq.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0.0);
-        seq.addEvent (juce::MidiMessage::noteOff (1, n), 3840.0);
+        auto& st = proc.apvts.state;
+        if (st.getProperty ("guideKey").toString().isNotEmpty()) st.setProperty ("guideKey", "", nullptr);
+        else { const auto k = tracker.guess(); st.setProperty ("guideKey", juce::String (k.tonic) + (k.minor ? ",m" : ",M"), nullptr); }
+        repaint();
     }
-    seq.updateMatchedPairs();
-    juce::MidiFile mf;
-    mf.setTicksPerQuarterNote (960);
-    mf.addTrack (seq);
-    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("OhRightChords");
-    dir.createDirectory();
-    auto f = dir.getChildFile (juce::File::createLegalFileName (name.replace ("#", "sharp")) + ".mid");
-    f.deleteFile();
-    {
-        juce::FileOutputStream out (f);
-        if (out.openedOk()) mf.writeTo (out);
-    }
-    juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this);
+    else if (nameArea().contains (e.getPosition()) && ! lastNotes.empty())
+        proc.preview (lastNotes);
 }
 
 void ChordScreen::paint (juce::Graphics& g)
@@ -489,113 +656,331 @@ void ChordScreen::paint (juce::Graphics& g)
     auto b = getLocalBounds().toFloat();
     g.setColour (Sx::line);
     g.drawRect (b.reduced (0.7f), 1.4f);
+    g.setColour (Sx::dim);
+    g.drawVerticalLine (330, 12.f, b.getBottom() - 12.f);
 
-    auto& a = proc.apvts;
-    auto val = [&a] (const char* id) { return a.getRawParameterValue (id)->load(); };
-    const bool keyOn = val ("keyOn") > 0.5f;
-    const int keyRoot = (int) val ("keyRoot"), sc = (int) val ("scale");
-    const int spelling = keyOn ? (keyPrefersFlats (keyRoot, sc) ? 2 : 1) : 0;
     const int root = proc.dispRoot.load();
     const uint32_t mask = proc.dispMask.load();
     const bool held = proc.dispHeld.load();
-    const auto f12 = monoFont (12.f);
+    const auto k = key();
+    const int spelling = (k.minor ? ohr::keyPrefersFlats ((k.tonic + 3) % 12, 0) : ohr::keyPrefersFlats (k.tonic, 0)) ? 2 : 1;
 
-    // campos de arriba
-    const juce::String nameStr = root >= 0 ? juce::String (noteName (root, spelling)) + juce::String (chordSuffix (mask)) : "-";
-    g.setFont (f12);
-    const float nw = textWidth (f12, nameStr) + 22.f;
+    g.setFont (monoFont (11.f));
     g.setColour (Sx::dim);
-    g.drawText ("[", juce::Rectangle<float> (12.f, 8.f, nw, 22.f), juce::Justification::centredLeft);
-    g.drawText ("]", juce::Rectangle<float> (12.f, 8.f, nw, 22.f), juce::Justification::centredRight);
-    g.setColour (Sx::text);
-    g.drawText (nameStr, juce::Rectangle<float> (12.f, 8.f, nw, 22.f), juce::Justification::centred);
-    juce::String right = keyOn ? juce::String (noteName (keyRoot, spelling)).toLowerCase() + " " + U (scales()[(size_t) sc].name).toLowerCase()
-                               : U ("crom\xc3\xa1tico");
-    if (auto* st = dynamic_cast<juce::AudioParameterChoice*> (a.getParameter ("style")))
-        if (st->getIndex() > 0) right << "  " << st->getCurrentChoiceName().toLowerCase();
-    g.drawText (right, b.reduced (14.f, 8.f).removeFromTop (22.f), juce::Justification::centredRight);
+    g.drawText ("sonando", 14, 8, 200, 18, juce::Justification::centredLeft);
 
-    // nombre grande
     if (root < 0)
     {
-        g.setColour (Sx::dim);
+        g.setColour (Sx::text);
         g.setFont (monoFont (14.f));
-        g.drawText (U ("toc\xc3\xa1 una nota"), juce::Rectangle<float> (20.f, 80.f, 240.f, 40.f), juce::Justification::centredLeft);
+        g.drawFittedText (U ("mant\xc3\xa9n\xc3\xa9 un bot\xc3\xb3n de tipo\ny toc\xc3\xa1 una tecla"), 16, 70, 300, 60, juce::Justification::centredLeft, 2);
     }
     else
     {
-        const juce::String rootName (noteName (root, spelling));
-        const juce::String suffix (chordSuffix (mask));
+        const juce::String rootName (ohr::noteName (root, spelling));
+        const juce::String suffix (ohr::chordSuffix (mask));
         int split = 0;
         while (split < suffix.length() && juce::CharacterFunctions::isLetter (suffix[split])) ++split;
         const auto bigPart = rootName + suffix.substring (0, split);
         const auto supPart = suffix.substring (split);
-        float size = 132.f;
-        while (size > 60.f && textWidth (tallFont (size), bigPart) + textWidth (tallFont (size * 0.5f), supPart) > 236.f) size -= 4.f;
-        const auto col = held ? Sx::lime : Sx::lime.withAlpha (0.45f);
-        g.setColour (col);
+        float size = 124.f;
+        while (size > 56.f && textWidth (tallFont (size), bigPart) + textWidth (tallFont (size * 0.5f), supPart) > 300.f) size -= 4.f;
+        g.setColour (held ? Sx::lime : Sx::lime.withAlpha (0.45f));
         g.setFont (tallFont (size));
-        g.drawSingleLineText (bigPart, 20, 160);
+        g.drawSingleLineText (bigPart, 16, 140);
         if (supPart.isNotEmpty())
         {
             g.setFont (tallFont (size * 0.5f));
-            g.drawSingleLineText (supPart, 24 + (int) textWidth (tallFont (size), bigPart), 160 - (int) (size * 0.55f));
+            g.drawSingleLineText (supPart, 20 + (int) textWidth (tallFont (size), bigPart), 140 - (int) (size * 0.55f));
         }
-        // notas y su función
         std::vector<std::pair<juce::String, juce::String>> tones;
         for (int i = 0; i < 24; ++i)
-            if ((mask >> i) & 1u) tones.push_back ({ juce::String (noteName (root + i, spelling)), intervalName (i) });
-        for (size_t i = 0; i < tones.size() && i < 6; ++i)
+            if ((mask >> i) & 1u) tones.push_back ({ juce::String (ohr::noteName (root + i, spelling)), intervalName (i) });
+        for (size_t i = 0; i < tones.size() && i < 7; ++i)
         {
-            const float x = 22.f + (float) i * 40.f;
+            const float x = 18.f + (float) i * 42.f;
             g.setColour (Sx::text);
             g.setFont (monoFont (15.f, true));
-            g.drawText (tones[i].first, juce::Rectangle<float> (x, 168.f, 40.f, 20.f), juce::Justification::centredLeft);
+            g.drawText (tones[i].first, juce::Rectangle<float> (x, 150.f, 42.f, 20.f), juce::Justification::centredLeft);
             g.setColour (Sx::dim);
             g.setFont (monoFont (11.f));
-            g.drawText (tones[i].second, juce::Rectangle<float> (x, 190.f, 40.f, 16.f), juce::Justification::centredLeft);
+            g.drawText (tones[i].second, juce::Rectangle<float> (x, 172.f, 42.f, 16.f), juce::Justification::centredLeft);
         }
+        g.setFont (monoFont (10.f));
+        g.setColour (Sx::dim);
+        g.drawText (U ("arrastr\xc3\xa1 el acorde a la toma o a ableton"), 14, getHeight() - 26, 316, 16, juce::Justification::centredLeft);
     }
 
-    // teclado de dos octavas con las notas que suenan
-    const float kx0 = 270.f, ky0 = 46.f, kx1 = b.getRight() - 18.f, ky1 = 176.f;
-    int maxN = 72;
-    if (! lastNotes.empty()) maxN = lastNotes.back();
-    const int start = juce::jlimit (0, 103, ((maxN - 19) / 12) * 12);
-    const int end = start + 24;
-    std::vector<int> whites;
-    for (int n = start; n < end; ++n) if (! juce::MidiMessage::isMidiNoteBlack (n)) whites.push_back (n);
-    const float kw = (kx1 - kx0) / (float) whites.size();
-    auto isLit = [this] (int n) { return std::find (lastNotes.begin(), lastNotes.end(), n) != lastNotes.end(); };
-    std::map<int, float> pos;
-    for (size_t i = 0; i < whites.size(); ++i)
-    {
-        const float x = kx0 + (float) i * kw;
-        pos[whites[i]] = x;
-        if (isLit (whites[i])) { g.setColour (held ? Sx::lime : Sx::lime.withAlpha (0.45f)); g.fillRect (x, ky0, kw, ky1 - ky0); }
-        g.setColour (Sx::line);
-        g.drawRect (juce::Rectangle<float> (x, ky0, kw, ky1 - ky0), 1.f);
-    }
-    for (int n = start; n < end; ++n)
-        if (juce::MidiMessage::isMidiNoteBlack (n) && pos.count (n - 1))
-        {
-            const auto r = juce::Rectangle<float> (pos[n - 1] + kw * 0.68f, ky0, kw * 0.62f, (ky1 - ky0) * 0.6f);
-            g.setColour (isLit (n) ? (held ? Sx::lime : Sx::lime.withAlpha (0.45f)) : Sx::dark);
-            g.fillRect (r);
-            g.setColour (Sx::line);
-            g.drawRect (r, 1.f);
-        }
-    g.setFont (monoFont (10.f));
+    // tonalidad y guía
+    const bool fixed = proc.apvts.state.getProperty ("guideKey").toString().isNotEmpty();
+    const juce::String keyStr = juce::String (solfeo[k.tonic]) + (k.minor ? " menor" : " mayor");
+    g.setFont (monoFont (11.f));
     g.setColour (Sx::dim);
-    juce::String info = "voicing " + juce::String (juce::roundToInt (val ("voicing")));
-    if (! lastNotes.empty()) info << "   " << spanishNote (lastNotes.front()) << " - " << spanishNote (lastNotes.back());
-    g.drawText (info, juce::Rectangle<float> (kx0, ky1 + 6.f, kx1 - kx0, 14.f), juce::Justification::centredLeft);
+    g.drawText (fixed ? "tonalidad fijada" : "tonalidad detectada", 344, 8, 160, 18, juce::Justification::centredLeft);
+    g.setColour (Sx::text);
+    g.setFont (monoFont (13.f, true));
+    g.drawText (tracker.hasData() || fixed ? keyStr : "-", 494, 8, 200, 18, juce::Justification::centredLeft);
+    g.setFont (monoFont (12.f));
+    g.setColour (fixed ? Sx::lime : Sx::text);
+    g.drawText (fixed ? "[ soltar ]" : "[ fijar ]", fixArea(), juce::Justification::centredRight);
 
-    // arrastrar midi
-    const auto da = dragArea().toFloat();
-    g.setFont (f12);
-    g.setColour (lastNotes.empty() ? Sx::dim : Sx::text);
-    g.drawText ("[ arrastrar midi ]", da, juce::Justification::centredRight);
+    const int x0 = 344, colW = (getWidth() - x0 - 14) / 3;
+    const char* heads[3] = { "seguro", "con color", "sorpresa" };
+    g.setFont (monoFont (11.f));
+    for (int i = 0; i < 3; ++i)
+    {
+        g.setColour (levelColour (i).withAlpha (0.8f));
+        g.drawText (heads[i], x0 + i * colW + 10, 38, colW, 16, juce::Justification::centredLeft);
+    }
+    if (root < 0)
+    {
+        g.setColour (Sx::dim);
+        g.setFont (monoFont (12.f));
+        g.drawText (U ("ac\xc3\xa1 aparece qu\xc3\xa9 puede seguir"), x0 + 10, 100, 400, 20, juce::Justification::centredLeft);
+    }
+}
+
+//==============================================================================
+TakeStrip::TakeStrip (OhRightChordsProcessor& p) : proc (p)
+{
+    for (auto* b : { &recBtn, &clearBtn, &exportBtn }) addAndMakeVisible (b);
+    recBtn.setClickingTogglesState (true);
+    recBtn.onClick = [this] { proc.recArmed = recBtn.getToggleState(); repaint(); };
+    clearBtn.onClick = [this] { proc.takeClear(); };
+    exportBtn.addMouseListener (this, false);
+}
+
+void TakeStrip::resized()
+{
+    exportBtn.setBounds (getWidth() - exportBtn.idealWidth(), 2, exportBtn.idealWidth(), 22);
+    clearBtn.setBounds (exportBtn.getX() - 10 - clearBtn.idealWidth(), 2, clearBtn.idealWidth(), 22);
+    recBtn.setBounds (clearBtn.getX() - 10 - recBtn.idealWidth(), 2, recBtn.idealWidth(), 22);
+}
+
+double TakeStrip::bars() const
+{
+    double end = 0;
+    for (auto& c : view) end = juce::jmax (end, c.start + c.len);
+    return juce::jmax (4.0, std::ceil ((end + 0.01) / 4.0) + (dropBeat >= 0 || proc.recArmed.load() ? 1.0 : 0.0));
+}
+
+double TakeStrip::beatAt (float x) const
+{
+    const auto l = lane();
+    return juce::jlimit (0.0, bars() * 4.0, (double) ((x - l.getX()) / l.getWidth()) * bars() * 4.0);
+}
+
+int TakeStrip::chordAt (juce::Point<int> p) const
+{
+    const auto l = lane();
+    if (! l.contains (p.toFloat())) return -1;
+    const double beat = beatAt ((float) p.x);
+    for (int i = 0; i < (int) view.size(); ++i)
+        if (beat >= view[(size_t) i].start && beat < view[(size_t) i].start + view[(size_t) i].len) return i;
+    return -1;
+}
+
+void TakeStrip::tick()
+{
+    if (proc.takeVersion.load() != lastVersion)
+    {
+        lastVersion = proc.takeVersion.load();
+        const juce::ScopedLock sl (proc.takeLock);
+        view = proc.take;
+        repaint();
+    }
+    if (recBtn.getToggleState() != proc.recArmed.load()) recBtn.setToggleState (proc.recArmed.load(), juce::dontSendNotification);
+    if (proc.recArmed.load()) repaint();
+}
+
+void TakeStrip::paint (juce::Graphics& g)
+{
+    g.setFont (monoFont (11.f));
+    g.setColour (Sx::dim);
+    g.drawText ("toma", 0, 4, 60, 18, juce::Justification::centredLeft);
+    g.setColour (Sx::text);
+    const int nb = (int) bars();
+    g.drawText (juce::String (view.size()) + " acordes  /  " + juce::String (nb) + " compases", 52, 4, 300, 18, juce::Justification::centredLeft);
+    if (proc.recArmed.load())
+    {
+        const bool blink = (juce::Time::getMillisecondCounter() / 400) % 2 == 0;
+        g.setColour (juce::Colour (0xFFE8A078).withAlpha (blink ? 1.f : 0.4f));
+        g.drawText (proc.hostBeat.load() >= 0 ? U ("grabando con ableton") : U ("grabando (dale play en ableton para ir a tiempo)"),
+                    260, 4, 400, 18, juce::Justification::centredLeft);
+    }
+
+    const auto l = lane();
+    g.setColour (Sx::line);
+    g.drawRect (l, 1.f);
+    const double beats = bars() * 4.0;
+    for (int i = 1; i < (int) beats; ++i)
+    {
+        const float x = l.getX() + l.getWidth() * (float) (i / beats);
+        g.setColour (i % 4 == 0 ? Sx::dim : Sx::dim.withAlpha (0.35f));
+        g.drawVerticalLine ((int) x, l.getY() + (i % 4 == 0 ? 0.f : l.getHeight() - 8.f), l.getBottom());
+    }
+    g.setFont (monoFont (9.f));
+    g.setColour (Sx::dim);
+    for (int bar = 0; bar < nb; ++bar)
+        g.drawText (juce::String (bar + 1), (int) (l.getX() + l.getWidth() * (float) (bar * 4 / beats)) + 4, (int) l.getY() + 2, 30, 12, juce::Justification::centredLeft);
+
+    for (auto& c : view)
+    {
+        const float x0 = l.getX() + l.getWidth() * (float) (c.start / beats), x1 = l.getX() + l.getWidth() * (float) ((c.start + c.len) / beats);
+        auto r = juce::Rectangle<float> (x0 + 1.f, l.getY() + 16.f, juce::jmax (3.f, x1 - x0 - 2.f), l.getHeight() - 20.f);
+        g.setColour (Sx::limeFill);
+        g.fillRect (r);
+        g.setColour (Sx::lime);
+        g.drawRect (r, 1.f);
+        // las notas como rayitas
+        if (! c.notes.empty())
+        {
+            const int lo = c.notes.front(), hi = juce::jmax (lo + 12, c.notes.back());
+            for (int n : c.notes)
+            {
+                const float y = r.getBottom() - 4.f - (r.getHeight() - 26.f) * (float) (n - lo) / (float) (hi - lo);
+                g.fillRect (r.getX() + 3.f, y, r.getWidth() - 6.f, 2.f);
+            }
+        }
+        g.setFont (tallFont (20.f));
+        g.drawText (c.name, r.reduced (5.f, 2.f), juce::Justification::topLeft, true);
+    }
+
+    if (dropBeat >= 0)
+    {
+        const float x = l.getX() + l.getWidth() * (float) (dropBeat / beats);
+        g.setColour (Sx::lime);
+        g.fillRect (x - 1.f, l.getY(), 2.f, l.getHeight());
+    }
+    if (view.empty() && dropBeat < 0)
+    {
+        g.setColour (Sx::dim);
+        g.setFont (monoFont (12.f));
+        g.drawText (U ("prend\xc3\xa9 \xe2\x97\x8f grabar y toc\xc3\xa1, o arrastr\xc3\xa1 ac\xc3\xa1 un acorde o una sugerencia"), l.reduced (14.f, 0.f).toNearestInt(), juce::Justification::centred);
+    }
+}
+
+void TakeStrip::mouseUp (const juce::MouseEvent& e)
+{
+    if (e.eventComponent != this || e.mouseWasDraggedSinceMouseDown()) return;
+    const int i = chordAt (e.getPosition());
+    if (i < 0) return;
+    if (e.mods.isPopupMenu()) { proc.takeRemove (i); return; }
+    proc.preview (view[(size_t) i].notes);
+}
+
+void TakeStrip::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (e.eventComponent != this) return;
+    const int i = chordAt (e.getPosition());
+    if (i >= 0) proc.takeRemove (i);
+}
+
+void TakeStrip::mouseDrag (const juce::MouseEvent& e)
+{
+    if (e.getDistanceFromDragStart() < 6) return;
+    if (e.eventComponent == &exportBtn)
+    {
+        if (exporting || view.empty()) return;
+        exporting = true;
+        auto f = proc.takeToMidiFile();
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this, [this] { exporting = false; });
+        return;
+    }
+    if (e.eventComponent != this) return;
+    const int i = chordAt (e.getMouseDownPosition());
+    if (i < 0) return;
+    if (auto* dc = juce::DragAndDropContainer::findParentDragContainerFor (this))
+        if (! dc->isDragAndDropActive())
+            dc->startDragging ("take|" + juce::String (i), this);
+}
+
+bool TakeStrip::isInterestedInDragSource (const SourceDetails& d)
+{
+    const auto s = d.description.toString();
+    return s.startsWith ("chord|") || s.startsWith ("take|");
+}
+
+void TakeStrip::itemDragMove (const SourceDetails& d)
+{
+    dropBeat = std::floor (beatAt ((float) d.localPosition.x));
+    repaint();
+}
+
+void TakeStrip::itemDropped (const SourceDetails& d)
+{
+    const auto s = d.description.toString();
+    const double start = std::floor (beatAt ((float) d.localPosition.x));
+    dropBeat = -1;
+    TakeChord c;
+    if (s.startsWith ("take|"))
+    {
+        const int i = s.fromFirstOccurrenceOf ("|", false, false).getIntValue();
+        if (i < 0 || i >= (int) view.size()) return;
+        c = view[(size_t) i];
+        proc.takeRemove (i);
+    }
+    else
+    {
+        auto parts = juce::StringArray::fromTokens (s, "|", "");
+        if (parts.size() < 3) return;
+        for (auto& t : juce::StringArray::fromTokens (parts[1], ",", "")) c.notes.push_back (t.getIntValue());
+        c.name = parts[2];
+        // dura hasta el próximo acorde, máximo un compás
+        double next = 1e9;
+        for (auto& v : view) if (v.start > start + 0.01) next = juce::jmin (next, v.start);
+        c.len = juce::jmin (4.0, next - start);
+    }
+    c.start = start;
+    proc.takeAdd (c);
+    proc.preview (c.notes);
+}
+
+//==============================================================================
+PresetNav::PresetNav (OhRightChordsProcessor& p) : proc (p)
+{
+    addAndMakeVisible (prev); addAndMakeVisible (next);
+    prev.onClick = [this] { step (-1); };
+    next.onClick = [this] { step (1); };
+}
+
+void PresetNav::resized()
+{
+    prev.setBounds (0, 0, prev.idealWidth(), getHeight());
+    next.setBounds (getWidth() - next.idealWidth(), 0, next.idealWidth(), getHeight());
+}
+
+void PresetNav::step (int dir)
+{
+    const int n = proc.getNumPrograms();
+    proc.setCurrentProgram ((proc.getCurrentProgram() + dir + n) % n);
+    repaint();
+}
+
+void PresetNav::paint (juce::Graphics& g)
+{
+    auto name = proc.apvts.state.getProperty ("presetName").toString();
+    if (name.isEmpty()) name = proc.getProgramName (proc.getCurrentProgram());
+    g.setColour (Sx::text);
+    g.setFont (monoFont (13.f, true));
+    g.drawText (name.toLowerCase(), getLocalBounds().reduced (prev.getWidth() + 6, 0), juce::Justification::centred, true);
+}
+
+void PresetNav::mouseUp (const juce::MouseEvent& e)
+{
+    if (! getLocalBounds().reduced (prev.getWidth() + 6, 0).contains (e.getPosition())) return;
+    juce::PopupMenu m;
+    juce::String group;
+    for (int i = 0; i < proc.getNumPrograms(); ++i)
+    {
+        const auto& pt = ohr::patches()[(size_t) i];
+        if (U (pt.group) != group) { group = U (pt.group); m.addSectionHeader (group.toLowerCase()); }
+        m.addItem (i + 1, U (pt.name).toLowerCase(), true, i == proc.getCurrentProgram());
+    }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this] (int r)
+    {
+        if (r > 0) { proc.setCurrentProgram (r - 1); repaint(); }
+    });
 }
 
 //==============================================================================
@@ -856,7 +1241,7 @@ bool SchemKeyboard::lit (int n) const
 bool SchemKeyboard::inZone (int n) const
 {
     return proc.apvts.getRawParameterValue ("zone")->load() > 0.5f
-           && n >= OhRightChordsProcessor::kZoneLow && n <= OhRightChordsProcessor::kZoneHigh;
+          && [this, n] { for (auto& m : proc.noteMap) if (m.load() == n) return true; return false; }();
 }
 
 void SchemKeyboard::drawWhiteNote (int note, juce::Graphics& g, juce::Rectangle<float> area, bool down, bool over, juce::Colour, juce::Colour)
@@ -870,8 +1255,8 @@ void SchemKeyboard::drawWhiteNote (int note, juce::Graphics& g, juce::Rectangle<
     g.drawRect (area, 1.f);
     static const char* labels[8] = { "dim", "min", "maj", "sus", "6", "m7", "M7", "9" };
     int zi = -1;
-    switch (note) { case 36: zi = 0; break; case 38: zi = 1; break; case 40: zi = 2; break; case 41: zi = 3; break;
-                    case 43: zi = 4; break; case 45: zi = 5; break; case 47: zi = 6; break; case 48: zi = 7; break; default: break; }
+    for (int i = 0; i < 8; ++i) if (proc.noteMap[(size_t) i].load() == note) zi = i;
+    drawDot (note, g, area);
     g.setFont (monoFont (9.f));
     g.setColour (down ? Sx::dark : Sx::dim);
     if (zone && zi >= 0) g.drawText (labels[zi], area.removeFromBottom (18.f), juce::Justification::centred);
@@ -885,11 +1270,25 @@ void SchemKeyboard::drawBlackNote (int note, juce::Graphics& g, juce::Rectangle<
     g.fillRect (area);
     g.setColour (Sx::line);
     g.drawRect (area, 1.f);
+    drawDot (note, g, area);
+}
+
+void SchemKeyboard::drawDot (int note, juce::Graphics& g, juce::Rectangle<float> area)
+{
+    for (auto& d : dots)
+        if (d.first == note)
+        {
+            const float r = juce::jmin (9.f, area.getWidth() * 0.32f);
+            const auto c = juce::Point<float> (area.getCentreX(), area.getBottom() - (juce::MidiMessage::isMidiNoteBlack (note) ? 12.f : 30.f));
+            g.setColour (d.second);
+            g.fillEllipse (c.x - r * 0.5f, c.y - r * 0.5f, r, r);
+            return;
+        }
 }
 
 //==============================================================================
 OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
-    : AudioProcessorEditor (&p), proc (p), presets (p), chordScreen (p), synthScreen (p),
+    : AudioProcessorEditor (&p), soundSel (p.apvts, "preset", 12.f), proc (p), presetNav (p), takeStrip (p), presets (p), chordScreen (p), synthScreen (p),
       keyRoot (p.apvts, "keyRoot", 11.f), scale (p.apvts, "scale", 11.f), delayTime (p.apvts, "dly_time", 10.f, false),
       styleRow (p.apvts, "style", { "normal", "strum", "slop", "arp", "harp" }, 12.f, Bracket::Text, { 0, 1, 3, 4, 6 }),
       rateRow (p.apvts, "rate", { "1/4", "1/8", "1/8t", "1/16", "1/16t", "1/32" }, 12.f, Bracket::Fraction),
@@ -915,53 +1314,80 @@ OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
 {
     setLookAndFeel (&lnf);
     delayTime.prefix = "delay";
+    soundSel.prefix = "sonido";
 
-    // pestañas
-    for (auto* t : { &tabTocar, &tabSinte }) { t->setClickingTogglesState (true); t->setRadioGroupId (91); addAndMakeVisible (*t); }
-    tabTocar.onClick = [this] { showPage (0); };
-    tabSinte.onClick = [this] { showPage (1); };
+    // cabecera
+    for (auto* t : { &tabTocar, &tabSinte }) { t->setClickingTogglesState (true); t->setRadioGroupId (91); }
+    tabTocar.onClick = [this] { showPage (1); };
+    tabSinte.onClick = [this] { showPage (2); };
+    settingsBtn.onClick = [this] { showPage (1); };
+    backBtn.onClick = [this] { showPage (0); };
 
     btnAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "sound", soundDot));
     btnAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "midiOut", midiDot));
-    for (juce::Component* c : { (juce::Component*) &soundDot, (juce::Component*) &midiDot, (juce::Component*) &presets, (juce::Component*) &keyboard })
+    for (juce::Component* c : { (juce::Component*) &soundDot, (juce::Component*) &midiDot, (juce::Component*) &keyboard })
         addAndMakeVisible (c);
 
-    // pads
+    // ---- página principal: pantalla, botones de mantener, toma
     const char* names[8] = { "dim", "min", "maj", "sus", "6", "m7", "M7", "9" };
     for (int i = 0; i < 8; ++i)
     {
-        pads[(size_t) i] = std::make_unique<PadButton> (names[i]);
-        btnAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
-            p.apvts, i < 4 ? ID::types[i] : ID::exts[i - 4], *pads[(size_t) i]));
-        pages[0].push_back (pads[(size_t) i].get());
+        auto pad = std::make_unique<PadButton> (names[i], i);
+        pad->onHold = [this] (int idx, bool down)
+        {
+            int& m = idx < 4 ? uiMask : uiExt;
+            const int bit = 1 << (idx < 4 ? idx : idx - 4);
+            m = down ? (m | bit) : (m & ~bit);
+            proc.uiHeldMask = uiMask;
+            proc.uiHeldExt = uiExt;
+        };
+        pad->onLearnClick = [this] (int idx) { proc.learnTarget = idx; updateKeyNames(); };
+        pages[0].push_back (pad.get());
+        pads[(size_t) i] = std::move (pad);
     }
-    for (auto* b : { &zoneBtn, &secretBtn, &keyOnBtn, &monoBtn }) b->setClickingTogglesState (true);
+    learnBtn.setClickingTogglesState (true);
+    learnBtn.onClick = [this]
+    {
+        learning = learnBtn.getToggleState();
+        proc.learnTarget = learning ? 0 : -1;
+        if (learning && proc.apvts.getRawParameterValue ("zone")->load() < 0.5f)
+            if (auto* z = proc.apvts.getParameter ("zone")) z->setValueNotifyingHost (1.f);
+        updateKeyNames();
+    };
+    chordScreen.onSelect = [this] (const ohr::Suggestion* sg) { applyHints (sg); };
+    pages[0].insert (pages[0].end(), { &chordScreen, &learnBtn, &takeStrip, &presetNav, &soundSel, &settingsBtn });
+
+    // ---- ajustes de toque
+    for (auto* b : { &zoneBtn, &secretBtn, &keyOnBtn, &monoBtn, &latchBtn }) b->setClickingTogglesState (true);
     btnAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "zone", zoneBtn));
     btnAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "secret", secretBtn));
+    btnAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "latch", latchBtn));
     btnAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "keyOn", keyOnBtn));
     btnAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "s_mono", monoBtn));
     zoneBtn.onClick = [this] { keyboard.repaint(); };
-
-    // estilo + 2 octavas
     twoOct.setClickingTogglesState (true);
     styleRow.onChange = [this] { syncStyle(); };
     twoOct.onClick = [this] { syncStyle(); };
 
-    pages[0].insert (pages[0].end(), { &chordScreen, &zoneBtn, &secretBtn, &keyOnBtn, &keyRoot, &scale, &styleRow, &twoOct,
+    pages[1].insert (pages[1].end(), { &presets, &zoneBtn, &secretBtn, &latchBtn, &keyOnBtn, &keyRoot, &scale, &styleRow, &twoOct,
                                        &rateRow, &patternRow, &speed, &chorus, &delay, &repeat, &reverb, &tone, &attack, &release,
-                                       &delayTime, &bassRow, &bassOct, &bassVol, &playRow, &voicing, &transpose, &octave, &volume });
+                                       &delayTime, &bassRow, &bassOct, &bassVol, &playRow, &voicing, &transpose, &octave, &volume,
+                                       &tabTocar, &tabSinte, &backBtn });
 
+    // ---- sinte
     const char* envIds[8] = { "s_aa", "s_ad", "s_as", "s_ar", "s_fa", "s_fd", "s_fs", "s_fr" };
     for (int i = 0; i < 8; ++i)
     {
         envSliders[(size_t) i] = std::make_unique<juce::Slider> (juce::Slider::LinearVertical, juce::Slider::NoTextBox);
         envAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, envIds[i], *envSliders[(size_t) i]));
         envSliders[(size_t) i]->addMouseListener (&switcher, false);
-        pages[1].push_back (envSliders[(size_t) i].get());
+        pages[2].push_back (envSliders[(size_t) i].get());
     }
-    pages[1].insert (pages[1].end(), { &synthScreen, &lfo, &lrate, &ldepth, &lfoDest, &wave1, &wave2, &o1, &o2, &semi, &fine, &mix,
-                                       &sub, &noise, &uni, &det, &fm, &glide, &level, &monoBtn, &ftype, &cut, &res, &drive, &fenv });
-    for (auto& pg : pages) for (auto* c : pg) addChildComponent (c);
+    pages[2].insert (pages[2].end(), { &synthScreen, &lfo, &lrate, &ldepth, &lfoDest, &wave1, &wave2, &o1, &o2, &semi, &fine, &mix,
+                                       &sub, &noise, &uni, &det, &fm, &glide, &level, &monoBtn, &ftype, &cut, &res, &drive, &fenv,
+                                       &tabTocar, &tabSinte, &backBtn });
+    std::set<juce::Component*> added;
+    for (auto& pg : pages) for (auto* c : pg) if (added.insert (c).second) addChildComponent (c);
 
     for (Dial* d : { &o1, &o2, &semi, &fine, &mix, &sub, &noise, &uni, &det, &fm, &glide, &level, &cut, &res, &drive, &fenv, &lrate, &ldepth })
         d->slider.addMouseListener (&switcher, false);
@@ -978,13 +1404,17 @@ OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
     keyboard.setColour (juce::MidiKeyboardComponent::blackNoteColourId, Sx::dark);
     keyboard.setWantsKeyboardFocus (false);
 
-    tabTocar.setToggleState (true, juce::dontSendNotification);
+    updateKeyNames();
     showPage (0);
     setSize (1100, 728);
     startTimerHz (30);
 }
 
-OhRightChordsEditor::~OhRightChordsEditor() { setLookAndFeel (nullptr); }
+OhRightChordsEditor::~OhRightChordsEditor()
+{
+    proc.uiHeldMask = 0; proc.uiHeldExt = 0; proc.learnTarget = -1;
+    setLookAndFeel (nullptr);
+}
 
 void OhRightChordsEditor::SwitchToSynth::mouseDown (const juce::MouseEvent&)
 {
@@ -1006,25 +1436,134 @@ void OhRightChordsEditor::syncStyle()
     prm->setValueNotifyingHost (prm->convertTo0to1 ((float) v));
 }
 
+static juce::String keyLabel (int note)
+{
+    if (note < 0) return "-";
+    static const char* n[12] = { "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b" };
+    return juce::String (n[note % 12]) + juce::String (note / 12 - 2);
+}
+
+void OhRightChordsEditor::updateKeyNames()
+{
+    const int lt = proc.learnTarget.load();
+    if (learning && lt < 0) { learning = false; learnBtn.setToggleState (false, juce::dontSendNotification); }
+    for (int i = 0; i < 8; ++i)
+    {
+        auto& pd = *pads[(size_t) i];
+        pd.keyName = keyLabel (proc.noteMap[(size_t) i].load());
+        pd.learning = learning;
+        pd.learnTarget = learning && lt == i;
+        pd.repaint();
+    }
+    keyboard.repaint();
+}
+
+void OhRightChordsEditor::applyHints (const ohr::Suggestion* sg)
+{
+    for (int i = 0; i < 8; ++i)
+    {
+        const bool h = sg != nullptr && (i < 4 ? ((sg->typeMask >> i) & 1) : ((sg->ext >> (i - 4)) & 1));
+        if (pads[(size_t) i]->hint != h) { pads[(size_t) i]->hint = h; pads[(size_t) i]->repaint(); }
+    }
+    // en el piano: la tecla de cada sugerencia, en la octava donde estás tocando
+    keyboard.dots.clear();
+    int base = 60;
+    if (! chordScreen.lastNotes.empty()) base = juce::jlimit (48, 72, (chordScreen.lastNotes.front() / 12) * 12);
+    for (auto& c : chordScreen.cards)
+    {
+        if (! c.valid) continue;
+        const int note = base + c.sug.rootPc;
+        const bool chosen = sg != nullptr && &c.sug == sg;
+        if (sg != nullptr && ! chosen) continue;
+        bool exists = false;
+        for (auto& d : keyboard.dots) if (d.first == note) exists = true;
+        if (! exists) keyboard.dots.push_back ({ note, c.sug.level == 0 ? Sx::lime : c.sug.level == 1 ? Sx::text : juce::Colour (0xFFE8A078) });
+    }
+    keyboard.repaint();
+}
+
+bool OhRightChordsEditor::shouldDropFilesWhenDraggedExternally (const juce::DragAndDropTarget::SourceDetails& d, juce::StringArray& files, bool& canMove)
+{
+    const auto s = d.description.toString();
+    TakeChord c;
+    if (s.startsWith ("chord|"))
+    {
+        auto parts = juce::StringArray::fromTokens (s, "|", "");
+        if (parts.size() < 3) return false;
+        for (auto& t : juce::StringArray::fromTokens (parts[1], ",", "")) c.notes.push_back (t.getIntValue());
+        c.name = parts[2];
+    }
+    else if (s.startsWith ("take|"))
+    {
+        const int i = s.fromFirstOccurrenceOf ("|", false, false).getIntValue();
+        const juce::ScopedLock sl (proc.takeLock);
+        if (i < 0 || i >= (int) proc.take.size()) return false;
+        c = proc.take[(size_t) i];
+    }
+    else return false;
+    if (c.notes.empty()) return false;
+
+    juce::MidiMessageSequence seq;
+    for (int n : c.notes)
+    {
+        seq.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), 0.0);
+        seq.addEvent (juce::MidiMessage::noteOff (1, n), 3839.0);
+    }
+    seq.updateMatchedPairs();
+    juce::MidiFile mf;
+    mf.setTicksPerQuarterNote (960);
+    mf.addTrack (seq);
+    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("OhRightChords");
+    dir.createDirectory();
+    auto f = dir.getChildFile (juce::File::createLegalFileName (c.name.replace ("#", "sharp").isEmpty() ? "acorde" : c.name.replace ("#", "sharp")) + ".mid");
+    f.deleteFile();
+    {
+        juce::FileOutputStream out (f);
+        if (! out.openedOk()) return false;
+        mf.writeTo (out);
+    }
+    files.add (f.getFullPathName());
+    canMove = false;
+    return true;
+}
+
 void OhRightChordsEditor::showPage (int pg)
 {
-    page = pg;
-    (pg == 0 ? tabTocar : tabSinte).setToggleState (true, juce::dontSendNotification);
-    for (int i = 0; i < 2; ++i) for (auto* c : pages[i]) c->setVisible (i == pg);
+    page = juce::jlimit (0, 2, pg);
+    if (page == 1) tabTocar.setToggleState (true, juce::dontSendNotification);
+    if (page == 2) tabSinte.setToggleState (true, juce::dontSendNotification);
+    for (int i = 0; i < 3; ++i) for (auto* c : pages[i]) c->setVisible (false);
+    for (auto* c : pages[page]) c->setVisible (true);
     repaint();
 }
 
 void OhRightChordsEditor::timerCallback()
 {
     const int zt = proc.zoneType.load(), ze = proc.zoneExt.load();
+    const int mm = proc.memMaskOut.load(), me = proc.memExtOut.load();
     const bool keyOn = proc.apvts.getRawParameterValue ("keyOn")->load() > 0.5f;
+    const bool latch = proc.apvts.getRawParameterValue ("latch")->load() > 0.5f;
     for (int i = 0; i < 8; ++i)
     {
         auto& pd = *pads[(size_t) i];
         const bool held = i < 4 ? ((zt >> i) & 1) != 0 : ((ze >> (i - 4)) & 1) != 0;
+        const bool lit = latch && (i < 4 ? ((mm >> i) & 1) != 0 : ((me >> (i - 4)) & 1) != 0);
         const bool dim = i < 4 && keyOn;
-        if (pd.zoneHeld != held || pd.dimmed != dim) { pd.zoneHeld = held; pd.dimmed = dim; pd.repaint(); }
+        if (pd.zoneHeld != held || pd.dimmed != dim || pd.lit != lit) { pd.zoneHeld = held; pd.dimmed = dim; pd.lit = lit; pd.repaint(); }
     }
+    if (proc.mapVersion.load() != lastMapVersion || (learning && proc.learnTarget.load() < 0))
+    {
+        lastMapVersion = proc.mapVersion.load();
+        if (learning)
+        {
+            // pasa solo al siguiente botón
+            int next = -1;
+            for (int i = 0; i < 8; ++i) if (pads[(size_t) i]->learnTarget) next = i + 1;
+            if (next > 0 && next < 8) proc.learnTarget = next;
+        }
+        updateKeyNames();
+    }
+
     const int st = (int) proc.apvts.getRawParameterValue ("style")->load();
     const bool two = st == 2 || st == 5;
     if (twoOct.getToggleState() != two) twoOct.setToggleState (two, juce::dontSendNotification);
@@ -1032,14 +1571,15 @@ void OhRightChordsEditor::timerCallback()
 
     static juce::String lastName;
     const auto name = proc.apvts.state.getProperty ("presetName").toString();
-    if (name != lastName) { lastName = name; presets.repaint(); }
+    if (name != lastName) { lastName = name; presets.repaint(); presetNav.repaint(); soundSel.repaint(); }
 
     static uint64_t lastLo = 0, lastHi = 0;
     const uint64_t lo = proc.dispNotesLo.load(), hi = proc.dispNotesHi.load();
     if (lo != lastLo || hi != lastHi) { lastLo = lo; lastHi = hi; keyboard.repaint(); }
 
-    if (page == 0) chordScreen.tick();
-    else { synthScreen.repaint(); lfo.repaint(); }
+    chordScreen.tick();
+    takeStrip.tick();
+    if (page == 2) { synthScreen.repaint(); lfo.repaint(); }
 }
 
 void OhRightChordsEditor::buildTexture()
@@ -1059,7 +1599,7 @@ void OhRightChordsEditor::label (juce::Graphics& g, int x, int y, const juce::St
 {
     g.setColour (Sx::dim);
     g.setFont (monoFont (11.f));
-    g.drawText (s, x, y, 300, 14, juce::Justification::centredLeft);
+    g.drawText (s, x, y, 400, 14, juce::Justification::centredLeft);
 }
 
 void OhRightChordsEditor::paint (juce::Graphics& g)
@@ -1076,42 +1616,42 @@ void OhRightChordsEditor::paint (juce::Graphics& g)
     g.setColour (Sx::dim);
     g.drawText ("/ chords", 96, 24, 100, 20, juce::Justification::centredLeft);
 
-    // marca en línea
-    if (page == 0)
+    // botones de control en el piano
+    const bool zone = proc.apvts.getRawParameterValue ("zone")->load() > 0.5f;
+    if (zone)
     {
-        juce::GlyphArrangement ga;
-        ga.addLineOfText (tallFont (150.f, true), "OHR", 790.f, 196.f);
-        juce::Path mark; ga.createPath (mark);
-        g.setColour (Sx::line);
-        g.strokePath (mark, juce::PathStrokeType (1.f));
+        int lo = 127, hi = 0;
+        for (auto& m : proc.noteMap) if (m.load() >= 36) { lo = juce::jmin (lo, m.load()); hi = juce::jmax (hi, m.load()); }
+        if (lo <= hi)
+        {
+            const float kw = (float) keyboard.getWidth() / 36.f;
+            auto xOf = [&] (int n) { int w = 0; for (int k = 36; k < n; ++k) if (! juce::MidiMessage::isMidiNoteBlack (k)) ++w; return (float) keyboard.getX() + kw * (float) w; };
+            const float x0 = xOf (lo), x1 = xOf (hi + 1);
+            g.setColour (Sx::lime);
+            g.fillRect (x0, (float) keyboard.getY() - 8.f, x1 - x0, 1.4f);
+            label (g, (int) x1 + 8, keyboard.getY() - 15, "teclas de los botones");
+        }
     }
 
-    // zona de control
-    g.setColour (Sx::lime);
-    const float kw = (float) keyboard.getWidth() / 36.f;
-    g.fillRect ((float) keyboard.getX(), (float) keyboard.getY() - 8.f, kw * 8.f, 1.4f);
-    label (g, keyboard.getX() + (int) (kw * 8.f) + 8, keyboard.getY() - 15, "zona de control");
-
     if (page == 0)
     {
-        label (g, 32, 334, "tipo");
-        label (g, 32, 426, U ("extensi\xc3\xb3n"));
+        label (g, 32, 296, "tipo  (mantener apretado)");
+        label (g, 92 + 4 * 122 + 48 - 50, 296, U ("extensi\xc3\xb3n  (mantener, se suman)"));
         g.setColour (Sx::dim);
-        g.drawRect (26, 352, 304, 68, 1);
-        g.drawRect (26, 444, 304, 68, 1);
-        g.setFont (monoFont (9.f));
-        const char* hints[4] = { "c1/g1", "d1/a1", "e1/b1", "f1/c2" };
-        for (int i = 0; i < 4; ++i) g.drawText (hints[i], 64 + i * 74 - 30, 518, 60, 12, juce::Justification::centred);
-
-        label (g, 370, 334, "estilo");
-        label (g, 370, 400, "ritmo");
+        g.drawVerticalLine (92 + 3 * 122 + 85, 304.f, 404.f);
+    }
+    else if (page == 1)
+    {
+        label (g, 360, 60, "estilo");
+        label (g, 360, 122, "ritmo");
         g.setColour (Sx::line);
-        g.drawRect (364, 418, 300, 122, 1);
+        g.drawRect (354, 140, 300, 122, 1);
         g.setColour (Sx::dim);
-        for (int i = 0; i < 6; ++i) g.drawVerticalLine (372 + i * 48, 446.f, 492.f);
-        label (g, 740, 334, "fx");
-        label (g, 740, 440, "bajo");
-        label (g, 740, 494, "botones");
+        for (int i = 0; i < 6; ++i) g.drawVerticalLine (362 + i * 48, 168.f, 214.f);
+        label (g, 700, 60, "acorde");
+        label (g, 700, 280, "botones");
+        label (g, 26, 340, "fx");
+        label (g, 470, 340, "bajo");
     }
     else
     {
@@ -1134,43 +1674,49 @@ void OhRightChordsEditor::paint (juce::Graphics& g)
 
 void OhRightChordsEditor::resized()
 {
-    tabTocar.setBounds (300, 22, tabTocar.idealWidth(), 24);
-    tabSinte.setBounds (300 + tabTocar.idealWidth() + 6, 22, tabSinte.idealWidth(), 24);
-    soundDot.setBounds (850, 24, 80, 20);
-    midiDot.setBounds (946, 24, 100, 20);
-    presets.setBounds (26, 80, 196, 246);
-
     auto dial = [] (Dial& d, int cx, int cy, int size) { d.setBounds (cx - size / 2, cy - size / 2, size, size + 16); };
 
-    // ---- tocar
-    chordScreen.setBounds (240, 76, 520, 224);
-    dial (voicing, 812, 250, 48); dial (transpose, 868, 250, 48); dial (octave, 924, 250, 48); dial (volume, 980, 250, 48);
-    keyOnBtn.setBounds (790, 300, keyOnBtn.idealWidth(), 22);
-    keyRoot.setBounds (keyOnBtn.getRight() + 6, 300, keyRoot.idealWidth(), 22);
-    scale.setBounds (keyRoot.getRight() + 4, 300, scale.idealWidth(), 22);
+    // cabecera
+    presetNav.setBounds (210, 22, 300, 24);
+    soundSel.setBounds (530, 23, soundSel.idealWidth() + 40, 22);
+    soundDot.setBounds (790, 24, 80, 20);
+    midiDot.setBounds (880, 24, 100, 20);
+    settingsBtn.setBounds (1074 - settingsBtn.idealWidth(), 22, settingsBtn.idealWidth(), 24);
+    tabTocar.setBounds (210, 22, tabTocar.idealWidth(), 24);
+    tabSinte.setBounds (210 + tabTocar.idealWidth() + 6, 22, tabSinte.idealWidth(), 24);
+    backBtn.setBounds (1074 - backBtn.idealWidth(), 22, backBtn.idealWidth(), 24);
 
-    secretBtn.setBounds (330 - secretBtn.idealWidth(), 330, secretBtn.idealWidth(), 18);
-    zoneBtn.setBounds (secretBtn.getX() - 4 - zoneBtn.idealWidth(), 330, zoneBtn.idealWidth(), 18);
-    for (int i = 0; i < 4; ++i)
+    // ---- principal
+    chordScreen.setBounds (26, 58, 1048, 228);
+    for (int i = 0; i < 8; ++i)
     {
-        pads[(size_t) i]->setBounds (64 + i * 74 - 28, 386 - 28, 56, 56);
-        pads[(size_t) i + 4]->setBounds (64 + i * 74 - 28, 478 - 28, 56, 56);
+        const int cx = 92 + i * 122 + (i >= 4 ? 48 : 0);
+        pads[(size_t) i]->setBounds (cx - 50, 314, 100, 100);
     }
+    learnBtn.setBounds (1074 - learnBtn.idealWidth(), 292, learnBtn.idealWidth(), 20);
+    takeStrip.setBounds (26, 420, 1048, 120);
 
-    styleRow.setBounds (370, 352, styleRow.idealWidth(), 22);
-    twoOct.setBounds (styleRow.getRight() + 10, 352, twoOct.idealWidth(), 22);
+    // ---- ajustes de toque
+    presets.setBounds (26, 76, 300, 250);
+    styleRow.setBounds (360, 78, styleRow.idealWidth(), 22);
+    twoOct.setBounds (styleRow.getRight() + 10, 78, twoOct.idealWidth(), 22);
     rateRow.gap = 4;
-    rateRow.setBounds (374, 432, rateRow.idealWidth(), 62);
-    patternRow.setBounds (374, 510, patternRow.idealWidth(), 20);
-    dial (speed, 700, 462, 44);
-
-    const int fxY = 384;
+    rateRow.setBounds (364, 154, rateRow.idealWidth(), 62);
+    patternRow.setBounds (364, 232, patternRow.idealWidth(), 20);
+    dial (speed, 676, 196, 38);
+    dial (voicing, 724, 112, 46); dial (transpose, 784, 112, 46); dial (octave, 844, 112, 46); dial (volume, 904, 112, 46);
+    keyOnBtn.setBounds (960, 82, keyOnBtn.idealWidth(), 22);
+    keyRoot.setBounds (960, 108, keyRoot.idealWidth(), 22);
+    scale.setBounds (keyRoot.getRight() + 4, 108, scale.idealWidth(), 22);
+    playRow.setBounds (700, 300, playRow.idealWidth(), 22);
+    zoneBtn.setBounds (700, 334, zoneBtn.idealWidth(), 20);
+    secretBtn.setBounds (zoneBtn.getRight() + 8, 334, secretBtn.idealWidth(), 20);
+    latchBtn.setBounds (secretBtn.getRight() + 8, 334, latchBtn.idealWidth(), 20);
     Dial* fx[7] = { &chorus, &delay, &repeat, &reverb, &tone, &attack, &release };
-    for (int i = 0; i < 7; ++i) dial (*fx[i], 762 + i * 46, fxY, 40);
-    delayTime.setBounds (1076 - delayTime.idealWidth() - 8, 331, delayTime.idealWidth(), 18);
-    bassRow.setBounds (740, 456, bassRow.idealWidth(), 22);
-    dial (bassOct, 978, 464, 36); dial (bassVol, 1030, 464, 36);
-    playRow.setBounds (740, 510, playRow.idealWidth(), 22);
+    for (int i = 0; i < 7; ++i) dial (*fx[i], 50 + i * 54, 400, 42);
+    delayTime.setBounds (26, 448, delayTime.idealWidth(), 18);
+    bassRow.setBounds (470, 360, bassRow.idealWidth(), 22);
+    dial (bassOct, 500, 420, 38); dial (bassVol, 556, 420, 38);
 
     // ---- sinte
     synthScreen.setBounds (240, 76, 520, 224);
@@ -1193,7 +1739,7 @@ void OhRightChordsEditor::resized()
         envSliders[(size_t) i + 4]->setBounds (880 + i * 24, 486, 14, 46);
     }
 
-    keyboard.setBounds (26, 556, 1048, 144);
+    keyboard.setBounds (26, 560, 1048, 140);
     keyboard.setKeyWidth (1048.f / 36.f);
     texture = {};
 }
