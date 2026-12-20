@@ -155,6 +155,8 @@ private:
     juce::Rectangle<int> nameArea() const { return { 14, 30, 300, 170 }; }
     juce::Rectangle<int> exportArea() const { return { 14, getHeight() - 28, 170, 20 }; }
     juce::Rectangle<int> fixArea() const;
+    juce::Rectangle<int> keyArea() const { return { 344, 4, 360, 26 }; }
+    void chooseKey();
     void refreshSuggestions();
     OhRightChordsProcessor& proc;
     ohr::KeyTracker tracker;
@@ -164,9 +166,15 @@ private:
 };
 
 // la toma: línea de tiempo de compases donde caen los acordes
-class TakeStrip : public juce::Component, public juce::DragAndDropTarget
+class TakeStrip : public juce::Component, public juce::DragAndDropTarget, public juce::FileDragAndDropTarget
 {
 public:
+    bool isInterestedInFileDrag (const juce::StringArray&) override;
+    void fileDragEnter (const juce::StringArray& f, int x, int y) override { fileDragMove (f, x, y); }
+    void fileDragMove (const juce::StringArray&, int x, int y) override;
+    void fileDragExit (const juce::StringArray&) override { dropBeat = -1; repaint(); }
+    void filesDropped (const juce::StringArray&, int x, int y) override;
+    static int movingIndex;
     explicit TakeStrip (OhRightChordsProcessor& p);
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -272,6 +280,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void showPage (int p);
+    void testDrop (const juce::String& path, int x) { takeStrip.filesDropped ({ path }, x, 60); }
     void selectFirstSuggestion() { for (auto& c : chordScreen.cards) if (c.valid) { c.onPick (c); break; } }
     bool shouldDropFilesWhenDraggedExternally (const juce::DragAndDropTarget::SourceDetails&, juce::StringArray& files, bool& canMove) override;
 

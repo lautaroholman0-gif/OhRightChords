@@ -66,6 +66,10 @@ int main()
         p.prepareToPlay (48000.0, 512);
 
         { Run r { p }; r.on (60); r.block(); r.off (60);
+          expect (str (r.onNotes()) == "60", "sin botones suena la nota sola: " + str (r.onNotes())); }
+        setP (p, "latch", 1.f); // el resto de las pruebas usa la memoria (tipos del preset)
+
+        { Run r { p }; r.on (60); r.block(); r.off (60);
           expect (str (r.onNotes()) == "60,64,67", "C mayor por defecto: " + str (r.onNotes()));
           expect (r.offCount() == 3, "se apagan las 3 notas");
           expect (r.peak > 0.01f && r.finite, "suena el sinte interno (pico " + juce::String (r.peak, 3) + ")"); }
@@ -248,6 +252,23 @@ int main()
             juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
             shot ("ui.png");
             { const juce::ScopedLock sl (p.takeLock); for (auto& c : p.take) std::printf ("  toma %.2f +%.2f %s (%d)\n", c.start, c.len, c.name.toRawUTF8(), (int) c.notes.size()); expect (p.take.size() >= 4, "la toma grabo los acordes: " + juce::String ((int) p.take.size())); }
+            // soltar un .mid de 2 acordes en la toma (como si lo arrastraras)
+            {
+                const size_t before = p.take.size();
+                juce::MidiMessageSequence seq;
+                for (int n : { 60, 64, 67 }) { seq.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 90), 0.0); seq.addEvent (juce::MidiMessage::noteOff (1, n), 1919.0); }
+                for (int n : { 57, 60, 64 }) { seq.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 90), 1920.0); seq.addEvent (juce::MidiMessage::noteOff (1, n), 3839.0); }
+                seq.updateMatchedPairs();
+                juce::MidiFile mf; mf.setTicksPerQuarterNote (960); mf.addTrack (seq);
+                auto f = juce::File::getCurrentWorkingDirectory().getChildFile ("prueba.mid");
+                f.deleteFile(); { juce::FileOutputStream o (f); mf.writeTo (o); }
+                p.takeClear();
+                if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) oe->testDrop (f.getFullPathName(), 10);
+                const juce::ScopedLock sl (p.takeLock);
+                for (auto& c : p.take) std::printf ("  soltado %.2f +%.2f %s (%d)\n", c.start, c.len, c.name.toRawUTF8(), (int) c.notes.size());
+                expect (p.take.size() == 2 && p.take[1].start == 2.0, "soltar un .mid en la toma: " + juce::String ((int) p.take.size()));
+                juce::ignoreUnused (before);
+            }
             r.off (57); r.block();
             p.uiHeldMask = 0; p.uiHeldExt = 0; r.block();
         }

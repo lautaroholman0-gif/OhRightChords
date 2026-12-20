@@ -192,7 +192,7 @@ void OhRightChordsProcessor::startChord (int note, int vel, juce::int64 t, const
         ext = (uint8_t) he;
     }
     else if (useMem) { tmask = memMask; ext = (uint8_t) memExt; }
-    else if (p.playStyle != 2) { tmask = p.typeMask; ext = (uint8_t) p.ext; } // acorde base del preset
+    // sin botones apretados (y sin memoria): suena la nota sola
     if (p.keyOn)
     {
         // en modo tonalidad el tipo solo manda mientras lo mantenés

@@ -470,29 +470,73 @@ static juce::Colour levelColour (int level)
     return level == 0 ? Sx::lime : level == 1 ? Sx::text : juce::Colour (0xFFE8A078);
 }
 
-static juce::String chordDesc (const std::vector<int>& notes, const juce::String& name)
+// escribe un acorde (o varios) como archivo MIDI para arrastrar
+static juce::File writeMidi (const std::vector<TakeChord>& chords, const juce::String& name)
 {
-    juce::StringArray ns;
-    for (int n : notes) ns.add (juce::String (n));
-    return "chord|" + ns.joinIntoString (",") + "|" + name;
+    juce::MidiMessageSequence seq;
+    for (auto& c : chords)
+        for (int n : c.notes)
+        {
+            seq.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), c.start * 960.0);
+            seq.addEvent (juce::MidiMessage::noteOff (1, n), (c.start + c.len) * 960.0 - 1.0);
+        }
+    seq.updateMatchedPairs();
+    juce::MidiFile mf;
+    mf.setTicksPerQuarterNote (960);
+    mf.addTrack (seq);
+    auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("OhRightChords");
+    dir.createDirectory();
+    static int counter = 0;
+    auto legal = juce::File::createLegalFileName (name.replace ("#", "sharp").trim());
+    if (legal.isEmpty()) legal = "acorde";
+    auto f = dir.getChildFile (legal + " " + juce::String (++counter % 1000) + ".mid");
+    f.deleteFile();
+    juce::FileOutputStream out (f);
+    if (out.openedOk()) mf.writeTo (out);
+    return f;
 }
 
+// lee un .mid arrastrado: acordes (notas que arrancan juntas) con su tiempo en negras
+static std::vector<TakeChord> readMidi (const juce::File& f)
+{
+    std::vector<TakeChord> res;
+    juce::FileInputStream in (f);
+    juce::MidiFile mf;
+    if (! in.openedOk() || ! mf.readFrom (in)) return res;
+    const double tpq = juce::jmax<double> (1, mf.getTimeFormat() > 0 ? mf.getTimeFormat() : 960);
+    for (int t = 0; t < mf.getNumTracks(); ++t)
+    {
+        juce::MidiMessageSequence seq (*mf.getTrack (t));
+        seq.updateMatchedPairs();
+        for (int i = 0; i < seq.getNumEvents(); ++i)
+        {
+            auto* ev = seq.getEventPointer (i);
+            if (! ev->message.isNoteOn()) continue;
+            const double st = ev->message.getTimeStamp() / tpq;
+            const double en = ev->noteOffObject != nullptr ? ev->noteOffObject->message.getTimeStamp() / tpq : st + 1.0;
+            TakeChord* target = nullptr;
+            for (auto& c : res) if (std::abs (c.start - st) < 0.15) target = &c;
+            if (target == nullptr) { res.push_back ({}); target = &res.back(); target->start = st; target->len = 0; }
+            target->notes.push_back (ev->message.getNoteNumber());
+            target->len = juce::jmax (target->len, en - target->start);
+        }
+    }
+    std::sort (res.begin(), res.end(), [] (const TakeChord& a, const TakeChord& b) { return a.start < b.start; });
+    for (auto& c : res) std::sort (c.notes.begin(), c.notes.end());
+    return res;
+}
+
+static bool dragBusy = false;
+
+// arrastre nativo: sirve para soltar en la toma o directo en Ableton
 static void startChordDrag (juce::Component* from, const std::vector<int>& notes, const juce::String& name)
 {
-    if (notes.empty()) return;
-    if (auto* dc = juce::DragAndDropContainer::findParentDragContainerFor (from))
-        if (! dc->isDragAndDropActive())
-        {
-            juce::Image img (juce::Image::ARGB, 120, 34, true);
-            juce::Graphics g (img);
-            g.setColour (Sx::dark.withAlpha (0.9f));
-            g.fillRect (0, 0, 120, 34);
-            g.setColour (Sx::lime);
-            g.drawRect (0, 0, 120, 34, 1);
-            g.setFont (tallFont (26.f));
-            g.drawText (name, 8, 2, 110, 30, juce::Justification::centredLeft);
-            dc->startDragging (chordDesc (notes, name), from, juce::ScaledImage (img));
-        }
+    if (notes.empty() || dragBusy) return;
+    TakeChord c; c.start = 0; c.len = 4; c.notes = notes; c.name = name;
+    auto f = writeMidi ({ c }, name);
+    dragBusy = true;
+    juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, from,
+        [] { juce::MessageManager::callAsync ([] { dragBusy = false; TakeStrip::movingIndex = -1; }); });
 }
 
 //==============================================================================
@@ -640,6 +684,7 @@ void ChordScreen::mouseDrag (const juce::MouseEvent& e)
 void ChordScreen::mouseUp (const juce::MouseEvent& e)
 {
     if (e.mouseWasDraggedSinceMouseDown()) return;
+    if (keyArea().contains (e.getPosition())) { chooseKey(); return; }
     if (fixArea().contains (e.getPosition()))
     {
         auto& st = proc.apvts.state;
@@ -649,6 +694,33 @@ void ChordScreen::mouseUp (const juce::MouseEvent& e)
     }
     else if (nameArea().contains (e.getPosition()) && ! lastNotes.empty())
         proc.preview (lastNotes);
+}
+
+void ChordScreen::chooseKey()
+{
+    static const char* names[12] = { "do", "do#", "re", "mib", "mi", "fa", "fa#", "sol", "lab", "la", "sib", "si" };
+    juce::PopupMenu m;
+    const auto cur = proc.apvts.state.getProperty ("guideKey").toString();
+    m.addItem (1, U ("autom\xc3\xa1tica (la detecta mientras toc\xc3\xa1s)"), true, cur.isEmpty());
+    m.addSectionHeader ("mayor");
+    for (int i = 0; i < 12; ++i) m.addItem (100 + i, juce::String (names[i]) + " mayor", true, cur == juce::String (i) + ",M");
+    m.addSectionHeader ("menor");
+    for (int i = 0; i < 12; ++i) m.addItem (200 + i, juce::String (names[i]) + " menor", true, cur == juce::String (i) + ",m");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withTargetScreenArea (localAreaToGlobal (keyArea())),
+        [this] (int r)
+        {
+            if (r == 0) return;
+            auto& st = proc.apvts.state;
+            if (r == 1) { st.setProperty ("guideKey", "", nullptr); return; }
+            const bool minor = r >= 200;
+            const int tonic = r % 100;
+            st.setProperty ("guideKey", juce::String (tonic) + (minor ? ",m" : ",M"), nullptr);
+            // misma tonalidad en ajustes (modo tonalidad)
+            const int rootParam = minor ? (tonic + 3) % 12 : tonic;
+            if (auto* kr = proc.apvts.getParameter ("keyRoot")) kr->setValueNotifyingHost (kr->convertTo0to1 ((float) tonic));
+            if (auto* sc = proc.apvts.getParameter ("scale")) sc->setValueNotifyingHost (sc->convertTo0to1 (minor ? 1.f : 0.f));
+            juce::ignoreUnused (rootParam);
+        });
 }
 
 void ChordScreen::paint (juce::Graphics& g)
@@ -716,10 +788,11 @@ void ChordScreen::paint (juce::Graphics& g)
     const juce::String keyStr = juce::String (solfeo[k.tonic]) + (k.minor ? " menor" : " mayor");
     g.setFont (monoFont (11.f));
     g.setColour (Sx::dim);
-    g.drawText (fixed ? "tonalidad fijada" : "tonalidad detectada", 344, 8, 160, 18, juce::Justification::centredLeft);
+    g.drawText (fixed ? "tonalidad elegida" : "tonalidad detectada", 344, 8, 160, 18, juce::Justification::centredLeft);
     g.setColour (Sx::text);
     g.setFont (monoFont (13.f, true));
-    g.drawText (tracker.hasData() || fixed ? keyStr : "-", 494, 8, 200, 18, juce::Justification::centredLeft);
+    const juce::String shown = (tracker.hasData() || fixed ? keyStr : juce::String ("elegir")) + "  v";
+    g.drawText ("[ " + shown + " ]", 494, 8, 220, 18, juce::Justification::centredLeft);
     g.setFont (monoFont (12.f));
     g.setColour (fixed ? Sx::lime : Sx::text);
     g.drawText (fixed ? "[ soltar ]" : "[ fijar ]", fixArea(), juce::Justification::centredRight);
@@ -881,18 +954,84 @@ void TakeStrip::mouseDrag (const juce::MouseEvent& e)
     if (e.getDistanceFromDragStart() < 6) return;
     if (e.eventComponent == &exportBtn)
     {
-        if (exporting || view.empty()) return;
-        exporting = true;
-        auto f = proc.takeToMidiFile();
-        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this, [this] { exporting = false; });
+        if (dragBusy || view.empty()) return;
+        auto f = writeMidi (view, "Toma OhRightChords");
+        dragBusy = true;
+        movingIndex = -2; // la toma entera: soltarla sobre sí misma no hace nada
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this,
+            [] { juce::MessageManager::callAsync ([] { dragBusy = false; TakeStrip::movingIndex = -1; }); });
         return;
     }
     if (e.eventComponent != this) return;
     const int i = chordAt (e.getMouseDownPosition());
-    if (i < 0) return;
-    if (auto* dc = juce::DragAndDropContainer::findParentDragContainerFor (this))
-        if (! dc->isDragAndDropActive())
-            dc->startDragging ("take|" + juce::String (i), this);
+    if (i < 0 || dragBusy) return;
+    movingIndex = i;
+    startChordDrag (this, view[(size_t) i].notes, view[(size_t) i].name);
+}
+
+int TakeStrip::movingIndex = -1;
+
+bool TakeStrip::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (auto& f : files) if (f.endsWithIgnoreCase (".mid") || f.endsWithIgnoreCase (".midi")) return true;
+    return false;
+}
+
+void TakeStrip::fileDragMove (const juce::StringArray&, int x, int)
+{
+    if (movingIndex == -2) return;
+    dropBeat = std::floor (beatAt ((float) x));
+    repaint();
+}
+
+void TakeStrip::filesDropped (const juce::StringArray& files, int x, int)
+{
+    dropBeat = -1;
+    repaint();
+    if (movingIndex == -2) return;
+    double start = std::floor (beatAt ((float) x));
+    for (auto& path : files)
+    {
+        juce::File f (path);
+        auto chords = readMidi (f);
+        if (chords.empty()) continue;
+        if (movingIndex >= 0 && movingIndex < (int) view.size() && chords.size() == 1)
+        {
+            // mover un bloque de la toma
+            auto c = view[(size_t) movingIndex];
+            proc.takeRemove (movingIndex);
+            movingIndex = -1;
+            c.start = start;
+            proc.takeAdd (c);
+            return;
+        }
+        auto name = f.getFileNameWithoutExtension().replace ("sharp", "#");
+        name = name.upToLastOccurrenceOf (" ", false, false).isNotEmpty() && name.fromLastOccurrenceOf (" ", false, false).containsOnly ("0123456789")
+                   ? name.upToLastOccurrenceOf (" ", false, false) : name;
+        const double first = chords.front().start;
+        double end = start;
+        for (auto c : chords)
+        {
+            c.start = start + (c.start - first);
+            if (c.name.isEmpty())
+            {
+                // nombre del acorde a partir de sus notas
+                uint32_t m = 0; const int root = c.notes.front();
+                for (int n : c.notes) m |= 1u << ((n - root) % 24);
+                c.name = chords.size() == 1 ? name : juce::String (ohr::noteName (root % 12)) + juce::String (ohr::chordSuffix (m));
+            }
+            if (chords.size() == 1)
+            {
+                double next = 1e9;
+                for (auto& v : view) if (v.start > c.start + 0.01) next = juce::jmin (next, v.start);
+                c.len = juce::jmin (c.len, next - c.start);
+            }
+            end = juce::jmax (end, c.start + c.len);
+            proc.takeAdd (c);
+        }
+        start = std::ceil (end - 0.01);
+        if (chords.size() == 1) proc.preview (chords.front().notes);
+    }
 }
 
 bool TakeStrip::isInterestedInDragSource (const SourceDetails& d)
