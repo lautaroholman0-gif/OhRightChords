@@ -42,3 +42,30 @@ SINTE PROPIO
 - Solapas SINTE (2 osciladores, unison, sub, ruido, FM, filtro) y MOVIMIENTO (envolventes, LFO, MONO + GLIDE, delay al tempo).
 - Apenas tocás una perilla del sinte, el sonido pasa a "Mi sinte" (el botón MI SINTE se pone dorado).
 - Los leads tocan una sola nota: dejá apagados los casilleros DIM/MIN/MAJ/SUS para usarlos como lead.
+
+--------------------------------------------------------------
+NOVEDADES (modo guiado + grabador)
+--------------------------------------------------------------
+BOTONES DE MANTENER
+  Los 8 botones (dim min maj sus / 6 m7 M7 9) suenan solo mientras
+  los tenés apretados, como en el Orchid. Se combinan.
+  Sin ningún botón apretado suena el acorde base del preset.
+  [ aprender teclas ]: tocá cada botón y después la tecla de tu
+  controlador que quieras usar para él.
+
+QUÉ PUEDE SEGUIR
+  La pantalla detecta la tonalidad y te propone acordes en tres
+  niveles: seguro, con color y sorpresa. Tocá una sugerencia para
+  escucharla: se marcan los botones a mantener y la tecla en el piano.
+  [ fijar ] deja fija la tonalidad.
+
+GRABADOR (TOMA)
+  [ ● grabar ]: lo que tocás se escribe como acordes completos,
+  al compás de Ableton (dale play para que quede a tiempo).
+  Arrastrá el acorde grande o cualquier sugerencia a la toma para
+  armar la progresión a mano. Arrastrá un bloque para moverlo,
+  doble clic para borrarlo, clic para escucharlo.
+  [ arrastrar toma ]: arrastrala a una pista MIDI de Ableton y
+  queda el clip con todos los acordes escritos nota por nota.
+  También podés arrastrar un acorde suelto directo a Ableton.
+  La toma se guarda con tu proyecto.
