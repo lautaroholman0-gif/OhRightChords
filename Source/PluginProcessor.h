@@ -64,6 +64,7 @@ public:
     std::atomic<int> memMaskOut { 0 }, memExtOut { 0 };      // acorde en memoria (lo que se ve prendido)
     std::atomic<int> uiHeldMask { 0 }, uiHeldExt { 0 };      // botones apretados en pantalla
     std::array<std::atomic<int>, 8> noteMap;                 // tecla/pad de cada botón
+    std::array<std::atomic<int>, 8> ccMap;                   // o un CC (pads en modo CC, botones)
     std::atomic<int> learnTarget { -1 };
     std::atomic<int> mapVersion { 0 };
 
@@ -129,6 +130,7 @@ private:
     std::array<std::atomic<int>, 12> previewNotes {};
     std::atomic<int> previewCount { 0 }, previewSeq { 0 };
     int lastPreviewSeq = 0, lastPlayCmd = 0;
+    bool ccDown[8] {};
     juce::int64 playStart = -1, playEnd = 0;
     double playSpb = 24000.0;
     std::vector<int> previewSounding;

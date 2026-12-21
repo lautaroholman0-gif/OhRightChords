@@ -329,7 +329,7 @@ private:
     int page = 0;
     std::vector<juce::Component*> pages[3];
 
-    Bracket tabTocar { "tocar" }, tabSinte { "sinte" }, settingsBtn { "ajustes" }, backBtn { "volver" }, learnBtn { "aprender teclas", 11.f };
+    Bracket tabTocar { "tocar" }, tabSinte { "sinte" }, settingsBtn { "ajustes" }, backBtn { "volver" }, learnBtn { "mapear a mi midi", 11.f };
     PresetNav presetNav;
     TakeStrip takeStrip;
     bool learning = false;

@@ -44,6 +44,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout OhRightChordsProcessor::crea
     ps.push_back (std::make_unique<AudioParameterChoice> (pid ("playStyle"), "Botones", StringArray { "Simple", "Avanzado", "Libre" }, 0));
     ps.push_back (std::make_unique<AudioParameterBool> (pid ("secret"), "Acordes secretos", true));
     ps.push_back (std::make_unique<AudioParameterBool> (pid ("latch"), "Memoria", false));
+    // botones de mantener como parámetros: se mapean con el MIDI Map de Ableton (Cmd+M)
+    {
+        const char* hn[8] = { "dim", "min", "maj", "sus", "6", "m7", "M7", "9" };
+        for (int i = 0; i < 8; ++i)
+            ps.push_back (std::make_unique<AudioParameterBool> (juce::ParameterID { "hold" + juce::String (i), 1 }, "Mantener " + juce::String (hn[i]), false));
+    }
     ps.push_back (std::make_unique<AudioParameterBool> (pid ("sound"), "Sonido", true));
     ps.push_back (std::make_unique<AudioParameterBool> (pid ("midiOut"), "MIDI out", true));
 
@@ -119,7 +125,7 @@ OhRightChordsProcessor::OhRightChordsProcessor()
     active.reserve (32);
     drainer.startTimerHz (25);
     const int defMap[8] = { 36, 38, 40, 41, 43, 45, 47, 48 };
-    for (int i = 0; i < 8; ++i) noteMap[(size_t) i] = defMap[i];
+    for (int i = 0; i < 8; ++i) { noteMap[(size_t) i] = defMap[i]; ccMap[(size_t) i] = -1; }
 }
 
 bool OhRightChordsProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -552,7 +558,10 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         memMask = p.typeMask; memExt = p.ext;
     }
     {
-        const int um = uiHeldMask.load(), ue = uiHeldExt.load();
+        int hostM = 0, hostE = 0;
+        for (int i = 0; i < 8; ++i)
+            if (apvts.getRawParameterValue ("hold" + juce::String (i))->load() > 0.5f) { if (i < 4) hostM |= 1 << i; else hostE |= 1 << (i - 4); }
+        const int um = uiHeldMask.load() | hostM, ue = uiHeldExt.load() | hostE;
         if (um != uiMaskNow || ue != uiExtNow)
         {
             const bool pressed = (um & ~uiMaskNow) || (ue & ~uiExtNow);
@@ -578,6 +587,7 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
             {
                 for (int i = 0; i < 8; ++i) if (i != lt && noteMap[(size_t) i].load() == note) noteMap[(size_t) i] = -1;
                 noteMap[(size_t) lt] = note;
+                ccMap[(size_t) lt] = -1;
                 learnTarget = -1;
                 ++mapVersion;
                 continue;
@@ -606,6 +616,35 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         }
         else if (msg.isAllNotesOff() || msg.isAllSoundOff())
             stopAll (t);
+        else if (msg.isController() && (learnTarget.load() >= 0 || [&] { for (auto& c : ccMap) if (c.load() == msg.getControllerNumber()) return true; return false; }()))
+        {
+            const int cc = msg.getControllerNumber(), val = msg.getControllerValue();
+            const int lt = learnTarget.load();
+            if (lt >= 0 && lt < 8)
+            {
+                if (val > 0)
+                {
+                    for (int i = 0; i < 8; ++i) if (i != lt && ccMap[(size_t) i].load() == cc) ccMap[(size_t) i] = -1;
+                    ccMap[(size_t) lt] = cc;
+                    noteMap[(size_t) lt] = -1; // el botón pasa a ese CC
+                    learnTarget = -1;
+                    ++mapVersion;
+                }
+                continue;
+            }
+            for (int b = 0; b < 8; ++b)
+                if (ccMap[(size_t) b].load() == cc)
+                {
+                    const bool down = val >= 64;
+                    if (down == ccDown[b]) continue;
+                    ccDown[b] = down;
+                    btnDown[(size_t) b] = down;
+                    keyHeldMask = 0; keyHeldExt = 0;
+                    for (int i = 0; i < 8; ++i)
+                        if (btnDown[(size_t) i]) { if (i < 4) keyHeldMask |= 1 << i; else keyHeldExt |= 1 << (i - 4); }
+                    heldChanged (t, p, down);
+                }
+        }
         else if (msg.isController() || msg.isPitchWheel() || msg.isChannelPressure())
         {
             auto m2 = msg; m2.setChannel (p.chCh);
@@ -893,6 +932,9 @@ void OhRightChordsProcessor::getStateInformation (juce::MemoryBlock& dest)
     juce::StringArray m;
     for (auto& n : noteMap) m.add (juce::String (n.load()));
     apvts.state.setProperty ("map", m.joinIntoString (","), nullptr);
+    juce::StringArray cm;
+    for (auto& cc : ccMap) cm.add (juce::String (cc.load()));
+    apvts.state.setProperty ("ccmap", cm.joinIntoString (","), nullptr);
     auto st = apvts.copyState();
     st.removeChild (st.getChildWithName ("TAKE"), nullptr);
     juce::ValueTree tk ("TAKE");
@@ -921,6 +963,8 @@ void OhRightChordsProcessor::setStateInformation (const void* data, int size)
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
             auto m = juce::StringArray::fromTokens (apvts.state.getProperty ("map").toString(), ",", "");
             if (m.size() == 8) for (int i = 0; i < 8; ++i) noteMap[(size_t) i] = m[i].getIntValue();
+            auto cm = juce::StringArray::fromTokens (apvts.state.getProperty ("ccmap").toString(), ",", "");
+            if (cm.size() == 8) for (int i = 0; i < 8; ++i) ccMap[(size_t) i] = cm[i].getIntValue();
             ++mapVersion;
             auto tk = apvts.state.getChildWithName ("TAKE");
             if (tk.isValid())

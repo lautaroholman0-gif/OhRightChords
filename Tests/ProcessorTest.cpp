@@ -119,6 +119,27 @@ int main()
 
         { Run r { p }; r.on (60); r.block(); r.off (60);
           expect (str (r.onNotes()) == "60", "sin botones suena la nota sola: " + str (r.onNotes())); }
+        // mapear el botón "min" a un CC del controlador y tocar con él
+        {
+            p.learnTarget = 1;
+            { Run r { p }; juce::MidiBuffer b; b.addEvent (juce::MidiMessage::controllerEvent (1, 20, 127), 0); r.block (b); }
+            expect (p.ccMap[1].load() == 20, "min aprendido en CC 20");
+            Run r { p };
+            { juce::MidiBuffer b; b.addEvent (juce::MidiMessage::controllerEvent (1, 20, 127), 0); r.block (b); }
+            r.on (60); r.block();
+            expect (str (r.onNotes()) == "60,63,67", "CC 20 apretado + C = Cm: " + str (r.onNotes()));
+            r.off (60);
+            { juce::MidiBuffer b; b.addEvent (juce::MidiMessage::controllerEvent (1, 20, 0), 0); r.block (b); }
+            Run r3 { p }; r3.on (62); r3.block();
+            expect (str (r3.onNotes()) == "62", "CC 20 suelto = nota sola: " + str (r3.onNotes()));
+            r3.off (62);
+            // y con el parámetro de Ableton (MIDI Map)
+            setP (p, "hold2", 1.f);
+            Run r2 { p }; r2.block(); r2.on (60); r2.block();
+            expect (str (r2.onNotes()) == "60,64,67", "parametro Mantener maj + C = C: " + str (r2.onNotes()));
+            r2.off (60); setP (p, "hold2", 0.f); r2.block();
+            p.ccMap[1] = -1; p.noteMap[1] = 38;
+        }
         setP (p, "latch", 1.f); // el resto de las pruebas usa la memoria (tipos del preset)
 
         { Run r { p }; r.on (60); r.block(); r.off (60);

@@ -443,7 +443,7 @@ void PadButton::paintButton (juce::Graphics& g, bool over, bool)
     if (learning)
     {
         g.setColour (learnTarget ? Sx::lime : Sx::dim);
-        g.drawText (learnTarget ? U ("toc\xc3\xa1 una tecla") : "[ " + keyName + " ]", keyArea, juce::Justification::centred);
+        g.drawText (learnTarget ? U ("toc\xc3\xa1 tu pad o tecla") : "[ " + keyName + " ]", keyArea, juce::Justification::centred);
     }
     else
     {
@@ -1753,7 +1753,7 @@ void OhRightChordsEditor::updateKeyNames()
     for (int i = 0; i < 8; ++i)
     {
         auto& pd = *pads[(size_t) i];
-        pd.keyName = keyLabel (proc.noteMap[(size_t) i].load());
+        pd.keyName = proc.ccMap[(size_t) i].load() >= 0 ? "cc " + juce::String (proc.ccMap[(size_t) i].load()) : keyLabel (proc.noteMap[(size_t) i].load());
         pd.learning = learning;
         pd.learnTarget = learning && lt == i;
         pd.repaint();
