@@ -58,9 +58,61 @@ static juce::String str (const std::vector<int>& v)
     juce::StringArray s; for (int i : v) s.add (juce::String (i)); return s.joinIntoString (",");
 }
 
+// mide nivel y espectro de cada preset (para nivelar la librería)
+static void measurePresets()
+{
+    OhRightChordsProcessor p;
+    p.prepareToPlay (48000.0, 512);
+    auto dir = juce::File::getCurrentWorkingDirectory().getChildFile ("presets_wav");
+    dir.createDirectory();
+    for (int i = 0; i < p.getNumPrograms(); ++i)
+    {
+        p.setCurrentProgram (i);
+        setP (p, "style", 0.f); setP (p, "keyOn", 0.f); setP (p, "latch", 0.f); setP (p, "bassMode", 0.f);
+        const bool mono = p.apvts.getRawParameterValue ("s_mono")->load() > 0.5f && (int) p.apvts.getRawParameterValue ("preset")->load() == ohr::kCustomSound;
+        struct Ev { int t; bool on; int n; };
+        std::vector<Ev> evs;
+        const int S = 48000;
+        if (mono) { int notes[6] = { 60, 63, 67, 70, 67, 65 }; for (int k = 0; k < 6; ++k) { evs.push_back ({ k * S / 2, true, notes[k] }); evs.push_back ({ k * S / 2 + S / 2 - 400, false, notes[k] }); } }
+        else { for (int n : { 57, 60, 64, 67 }) { evs.push_back ({ 0, true, n }); evs.push_back ({ 3 * S, false, n }); } }
+        const int total = 5 * S;
+        juce::AudioBuffer<float> all (2, total); all.clear();
+        juce::AudioBuffer<float> buf (2, 512);
+        { juce::MidiBuffer none; for (int k = 0; k < 6 * S / 512; ++k) p.processBlock (buf, none); } // que se apague lo anterior
+        for (int t = 0; t < total; t += 512)
+        {
+            juce::MidiBuffer mb;
+            for (auto& e : evs) if (e.t >= t && e.t < t + 512)
+                mb.addEvent (e.on ? juce::MidiMessage::noteOn (1, e.n, (juce::uint8) 100) : juce::MidiMessage::noteOff (1, e.n), e.t - t);
+            p.processBlock (buf, mb);
+            const int n = std::min (512, total - t);
+            for (int ch = 0; ch < 2; ++ch) all.copyFrom (ch, t, buf, ch, 0, n);
+        }
+        // RMS de la parte sonando (0..3 s), pico, y cuánto queda al final (notas colgadas)
+        double sum = 0; float peak = 0; bool bad = false; double hi = 0, tot = 0; float prevL = 0;
+        for (int k = 0; k < 3 * S; ++k)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float x = all.getSample (ch, k);
+                if (! std::isfinite (x)) bad = true;
+                sum += x * x; peak = std::max (peak, std::abs (x));
+                if (ch == 0) { const float d = x - prevL; prevL = x; hi += d * d; tot += x * x; }
+            }
+        const double rms = std::sqrt (sum / (2.0 * 3 * S));
+        const float tail = all.getMagnitude (total - 4800, 4800);
+        std::printf ("LVL\t%s\t%.1f\t%.1f\t%.2f\t%.4f\t%d\n", ohr::patches()[(size_t) i].name, juce::Decibels::gainToDecibels ((float) rms, -120.f),
+                     juce::Decibels::gainToDecibels (peak, -120.f), tot > 0 ? std::sqrt (hi / tot) : 0.0, tail, bad ? 1 : 0);
+        auto f = dir.getChildFile (juce::String (i).paddedLeft ('0', 3) + ".wav");
+        f.deleteFile();
+        if (auto w = std::unique_ptr<juce::AudioFormatWriter> (juce::WavAudioFormat().createWriterFor (new juce::FileOutputStream (f), 48000.0, 2, 16, {}, 0)))
+            w->writeFromAudioSampleBuffer (all, 0, total);
+    }
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
+    if (std::getenv ("OHR_LEVELS") != nullptr) { measurePresets(); return 0; }
     {
         OhRightChordsProcessor p;
         p.prepareToPlay (48000.0, 512);

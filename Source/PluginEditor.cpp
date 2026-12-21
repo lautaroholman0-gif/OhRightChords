@@ -193,7 +193,8 @@ void Bracket::paintButton (juce::Graphics& g, bool over, bool)
                 case 1: v = ph < 0.5f ? 1.f : -1.f; break;
                 case 2: v = std::sin (t * 4.f * juce::MathConstants<float>::pi); break;
                 case 3: v = 1.f - 4.f * std::abs (ph - 0.5f); break;
-                default: v = ph < 0.25f ? 1.f : -1.f; break;
+                case 4: v = ph < 0.25f ? 1.f : -1.f; break;
+                default: v = std::exp (-3.f * t) * std::sin (t * 10.f * juce::MathConstants<float>::pi); break;
             }
             const float px = b.getX() + 6.f + t * (b.getWidth() - 12.f), py = b.getCentreY() - v * b.getHeight() * 0.28f;
             if (k == 0) p.startNewSubPath (px, py); else p.lineTo (px, py);
@@ -1243,13 +1244,22 @@ void PresetNav::paint (juce::Graphics& g)
 void PresetNav::mouseUp (const juce::MouseEvent& e)
 {
     if (! getLocalBounds().reduced (prev.getWidth() + 6, 0).contains (e.getPosition())) return;
+    // un submenú por categoría
     juce::PopupMenu m;
-    juce::String group;
-    for (int i = 0; i < proc.getNumPrograms(); ++i)
+    juce::StringArray groups;
+    for (int i = 0; i < proc.getNumPrograms(); ++i) groups.addIfNotAlreadyThere (U (ohr::patches()[(size_t) i].group));
+    for (auto& gname : groups)
     {
-        const auto& pt = ohr::patches()[(size_t) i];
-        if (U (pt.group) != group) { group = U (pt.group); m.addSectionHeader (group.toLowerCase()); }
-        m.addItem (i + 1, U (pt.name).toLowerCase(), true, i == proc.getCurrentProgram());
+        juce::PopupMenu sub;
+        bool hasCurrent = false;
+        for (int i = 0; i < proc.getNumPrograms(); ++i)
+        {
+            const auto& pt = ohr::patches()[(size_t) i];
+            if (U (pt.group) != gname) continue;
+            sub.addItem (i + 1, U (pt.name).toLowerCase(), true, i == proc.getCurrentProgram());
+            hasCurrent = hasCurrent || i == proc.getCurrentProgram();
+        }
+        m.addSubMenu (gname.toLowerCase() + "  (" + juce::String (sub.getNumItems()) + ")", sub, true, nullptr, hasCurrent);
     }
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [this] (int r)
     {
@@ -1574,8 +1584,8 @@ OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
       chorus (p.apvts, "chorus", "chorus"), delay (p.apvts, "dly_mix", "delay"), repeat (p.apvts, "dly_fb", "repet"),
       reverb (p.apvts, "reverb", "reverb"), tone (p.apvts, "tone", "tono"), attack (p.apvts, "attack", "ataque"),
       release (p.apvts, "release", "soltar"), bassOct (p.apvts, "bassOct", "oct"), bassVol (p.apvts, "bassVol", "vol"),
-      wave1 (p.apvts, "s_w1", { "sierra", "cuadrada", "seno", "triangulo", "pulso" }, 12.f, Bracket::Wave),
-      wave2 (p.apvts, "s_w2", { "sierra", "cuadrada", "seno", "triangulo", "pulso" }, 12.f, Bracket::Wave),
+      wave1 (p.apvts, "s_w1", { "sierra", "cuadrada", "seno", "triangulo", "pulso", "cuerda" }, 12.f, Bracket::Wave),
+      wave2 (p.apvts, "s_w2", { "sierra", "cuadrada", "seno", "triangulo", "pulso", "cuerda" }, 12.f, Bracket::Wave),
       ftype (p.apvts, "s_ftype", { "lp", "hp", "bp" }, 12.f),
       lfoDest (p.apvts, "s_ltgt", { "afin", "filtro", "vol" }, 10.f),
       o1 (p.apvts, "s_o1", "oct 1"), o2 (p.apvts, "s_o2", "oct 2"), semi (p.apvts, "s_semi", "semi"), fine (p.apvts, "s_fine", "fino"),
@@ -1584,6 +1594,8 @@ OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
       glide (p.apvts, "s_glide", "glide"), level (p.apvts, "s_level", "nivel"),
       cut (p.apvts, "s_cut", "corte"), res (p.apvts, "s_res", "reso"), drive (p.apvts, "s_drive", "drive"), fenv (p.apvts, "s_fenv", "env"),
       lrate (p.apvts, "s_lrate", "veloc"), ldepth (p.apvts, "s_ldepth", "cant"),
+      wowD (p.apvts, "s_wow", "cinta"), crushD (p.apvts, "s_crush", "lo-fi"), penvD (p.apvts, "s_penv", "env af"),
+      pdecD (p.apvts, "s_pdec", "dec af"), kdecD (p.apvts, "s_kdec", "cuerda"),
       lfo (p), keyboard (p)
 {
     setLookAndFeel (&lnf);
@@ -1660,11 +1672,11 @@ OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
     }
     pages[2].insert (pages[2].end(), { &synthScreen, &lfo, &lrate, &ldepth, &lfoDest, &wave1, &wave2, &o1, &o2, &semi, &fine, &mix,
                                        &sub, &noise, &uni, &det, &fm, &glide, &level, &monoBtn, &ftype, &cut, &res, &drive, &fenv,
-                                       &tabTocar, &tabSinte, &backBtn });
+                                       &wowD, &crushD, &penvD, &pdecD, &kdecD, &tabTocar, &tabSinte, &backBtn });
     std::set<juce::Component*> added;
     for (auto& pg : pages) for (auto* c : pg) if (added.insert (c).second) addChildComponent (c);
 
-    for (Dial* d : { &o1, &o2, &semi, &fine, &mix, &sub, &noise, &uni, &det, &fm, &glide, &level, &cut, &res, &drive, &fenv, &lrate, &ldepth })
+    for (Dial* d : { &o1, &o2, &semi, &fine, &mix, &sub, &noise, &uni, &det, &fm, &glide, &level, &cut, &res, &drive, &fenv, &lrate, &ldepth, &wowD, &crushD, &penvD, &pdecD, &kdecD })
         d->slider.addMouseListener (&switcher, false);
     for (ChoiceRow* r : { &wave1, &wave2, &ftype, &lfoDest })
         for (auto& b : r->buttons) b->addMouseListener (&switcher, false);
@@ -1935,6 +1947,7 @@ void OhRightChordsEditor::paint (juce::Graphics& g)
         label (g, 790, 230, "lfo");
         label (g, 26, 334, "osc 1");
         label (g, 26, 404, "osc 2");
+        label (g, 26, 504, U ("car\xc3\xa1cter"));
         label (g, 700, 334, "filtro");
         label (g, 700, 470, "env vol");
         label (g, 880, 470, "env filtro");
@@ -2006,7 +2019,9 @@ void OhRightChordsEditor::resized()
     Dial* r1[6] = { &o1, &o2, &semi, &fine, &mix, &sub };
     Dial* r2[6] = { &noise, &uni, &det, &fm, &glide, &level };
     for (int i = 0; i < 6; ++i) { dial (*r1[i], 330 + i * 60, 370, 44); dial (*r2[i], 330 + i * 60, 444, 44); }
-    monoBtn.setBounds (300, 500, monoBtn.idealWidth(), 22);
+    monoBtn.setBounds (26, 470, monoBtn.idealWidth(), 22);
+    Dial* ch[5] = { &wowD, &crushD, &penvD, &pdecD, &kdecD };
+    for (int i = 0; i < 5; ++i) dial (*ch[i], 330 + i * 60, 512, 38);
     ftype.setBounds (700, 350, ftype.idealWidth(), 22);
     Dial* fl[4] = { &cut, &res, &drive, &fenv };
     for (int i = 0; i < 4; ++i) dial (*fl[i], 726 + i * 64, 412, 48);

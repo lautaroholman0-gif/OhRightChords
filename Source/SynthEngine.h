@@ -48,6 +48,7 @@ struct CustomParams
     float aa = 0.005f, ad = 0.6f, as = 0.8f, ar = 0.3f, fa = 0.005f, fd = 0.5f, fs = 0.3f, fr = 0.4f;
     float lrate = 5, ldepth = 0; int ltgt = 0;
     float glide = 0; bool mono = false; float level = 1;
+    float wow = 0, crush = 0, penv = 0, pdec = 0.08f, kdec = 0.6f;
 };
 
 // Parámetros compartidos (los escribe el hilo de audio al principio de cada bloque)
@@ -263,8 +264,19 @@ private:
         sh.lastFreq = targetFreq;
         for (auto& ph : u1) ph = rng.nextFloat();
         for (auto& ph : u2) ph = rng.nextFloat();
-        subPh = 0; lfo = 0; counter = 0;
+        if (c.fm > 0.001f) u2 = u1; // FM: portadora y moduladora en fase, así cada nota suena igual
+        subPh = 0; lfo = 0; counter = 0; age = 0; holdCount = 0; holdL = holdR = 0;
         fL.reset(); fR.reset();
+        wowPh = rng.nextFloat(); wowRate = 0.45f + rng.nextFloat() * 0.6f; flut = 0; flutTarget = 0; wowNow = 0;
+        if (c.w1 == 5 || c.w2 == 5)
+            for (int o = 0; o < 2; ++o)
+                for (int k = 0; k < 7; ++k)
+                {
+                    auto& st = ks[(size_t) o][(size_t) k];
+                    std::fill (st.buf.begin(), st.buf.end(), 0.f);
+                    st.w = 0; st.lp = 0; st.exLp = 0;
+                    st.exLeft = (int) ((float) getSampleRate() / juce::jmax (20.f, targetFreq)) + 1;
+                }
         const float sr = (float) getSampleRate();
         amp.setSampleRate (sr);
         amp.setParameters ({ juce::jmax (0.001f, c.aa + shared.attackAdd), c.ad, c.as, juce::jmax (0.005f, c.ar * shared.releaseMul) });
@@ -283,6 +295,9 @@ private:
         const int n = juce::jlimit (1, 7, c.uni);
         const float half = (n - 1) * 0.5f;
         const float glideCoef = c.glide > 0.001f ? 1.f - std::exp (-1.f / (c.glide * 0.5f * sr)) : 1.f;
+        const float ksFb = 0.982f + 0.0172f * c.kdec, ksDamp = 0.3f + 0.6f * c.kdec;
+        const int holdLen = c.crush > 0.001f ? 1 + (int) (c.crush * c.crush * 22.f) : 1;
+        const float levels = c.crush > 0.001f ? std::pow (2.f, 14.f - c.crush * 10.f) : 0.f;
         const float ratio1 = std::pow (2.f, (float) c.o1);
         const float ratio2 = std::pow (2.f, (float) c.o2 + c.semi / 12.f + c.fine / 1200.f);
         const float g = (0.35f + 0.65f * velocity) * 0.36f * c.level / std::sqrt ((float) n);
@@ -293,7 +308,19 @@ private:
             curFreq += (targetFreq - curFreq) * glideCoef;
             lfo += c.lrate / sr; if (lfo >= 1.f) lfo -= 1.f;
             const float lv = std::sin (kTwoPi * lfo);
-            const float pitchMul = c.ltgt == 0 ? std::pow (2.f, lv * c.ldepth / 12.f) : 1.f;
+            float semis = c.ltgt == 0 ? lv * c.ldepth : 0.f;
+            if ((counter & 15) == 0 && c.wow > 0.001f)
+            {
+                // cinta gastada: vaivén lento + temblor al azar
+                wowPh += wowRate * 16.f / sr; if (wowPh >= 1.f) wowPh -= 1.f;
+                if (rng.nextFloat() < 0.02f) flutTarget = rng.nextFloat() * 2.f - 1.f;
+                flut += (flutTarget - flut) * 0.02f;
+                wowNow = c.wow * (0.28f * std::sin (kTwoPi * wowPh) + 0.12f * flut);
+            }
+            semis += wowNow;
+            if (std::abs (c.penv) > 0.01f) semis += c.penv * std::exp (-age / (juce::jmax (0.003f, c.pdec) * sr));
+            const float pitchMul = semis != 0.f ? std::pow (2.f, semis / 12.f) : 1.f;
+            age += 1.f;
 
             if ((counter++ & 15) == 0)
             {
@@ -311,10 +338,10 @@ private:
                 const float off = n > 1 ? ((float) k - half) / half : 0.f;
                 const float dmul = std::pow (2.f, off * c.det * 50.f / 1200.f);
                 const float dt1 = f1 * dmul / sr, dt2 = f2 * dmul / sr;
-                const float s2 = wave (c.w2, u2[(size_t) k], dt2);
+                const float s2 = c.w2 == 5 ? ksTick (ks[1][(size_t) k], dt2 * sr, sr, ksFb, ksDamp) : wave (c.w2, u2[(size_t) k], dt2);
                 float ph1 = u1[(size_t) k];
                 if (c.fm > 0.001f) { ph1 += c.fm * 1.5f * s2; ph1 -= std::floor (ph1); }
-                const float s1 = wave (c.w1, ph1, dt1);
+                const float s1 = c.w1 == 5 ? ksTick (ks[0][(size_t) k], dt1 * sr, sr, ksFb, ksDamp) : wave (c.w1, ph1, dt1);
                 const float v = (1.f - c.mix) * s1 + c.mix * s2;
                 const float pan = n > 1 ? 0.5f + 0.45f * off : 0.5f;
                 l += v * (1.f - pan) * 1.4f; r += v * pan * 1.4f;
@@ -332,6 +359,13 @@ private:
                 const float dg = 1.f + c.drive * 8.f, norm = 1.f / std::tanh (dg);
                 l = std::tanh (l * dg) * norm; r = std::tanh (r * dg) * norm;
             }
+            if (holdLen > 1 || levels > 0.f)
+            {
+                // lo-fi: baja la frecuencia de muestreo y los bits
+                if (holdCount++ % holdLen == 0) { holdL = l; holdR = r; }
+                l = holdL; r = holdR;
+                if (levels > 0.f) { l = std::round (l * levels) / levels; r = std::round (r * levels) / levels; }
+            }
             float a = amp.getNextSample();
             if (c.ltgt == 2) a *= 1.f - c.ldepth * 0.5f * (1.f + lv);
             L[i] += l * a * g;
@@ -339,6 +373,25 @@ private:
             if (! amp.isActive()) { clearCurrentNote(); break; }
         }
     }
+
+    // cuerda pulsada (Karplus-Strong)
+    struct KsState { std::array<float, 2048> buf {}; int w = 0; float lp = 0, exLp = 0; int exLeft = 0; };
+    float ksTick (KsState& st, float freq, float sr, float fb, float damp)
+    {
+        const float d = juce::jlimit (2.f, 2040.f, sr / juce::jmax (20.f, freq));
+        float rp = (float) st.w - d; if (rp < 0.f) rp += 2048.f;
+        const int i0 = (int) rp; const float fr = rp - (float) i0;
+        const float y = st.buf[(size_t) (i0 & 2047)] * (1.f - fr) + st.buf[(size_t) ((i0 + 1) & 2047)] * fr;
+        st.lp += damp * (y - st.lp);
+        float ex = 0.f;
+        if (st.exLeft > 0) { --st.exLeft; st.exLp += 0.55f * ((rng.nextFloat() * 2.f - 1.f) * (0.5f + 0.5f * velocity) - st.exLp); ex = st.exLp; }
+        st.buf[(size_t) st.w] = st.lp * fb + ex;
+        st.w = (st.w + 1) & 2047;
+        return y * 1.6f;
+    }
+    std::array<std::array<KsState, 7>, 2> ks {};
+    float age = 0, wowPh = 0, wowRate = 0.6f, flut = 0, flutTarget = 0, wowNow = 0, holdL = 0, holdR = 0;
+    int holdCount = 0;
 
     bool custom = false;
     std::array<float, 7> u1 {}, u2 {};

@@ -51,7 +51,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OhRightChordsProcessor::crea
     pr.add ("Mi sinte");
 
     // ---- sinte propio ----
-    StringArray waves { "Sierra", "Cuadrada", "Seno", U ("Tri\xc3\xa1ngulo"), "Pulso" };
+    StringArray waves { "Sierra", "Cuadrada", "Seno", U ("Tri\xc3\xa1ngulo"), "Pulso", "Cuerda" };
     auto timeR = NormalisableRange<float> (0.f, 5.f, 0.f, 0.35f);
     ps.push_back (std::make_unique<AudioParameterChoice> (pid ("s_w1"), "Onda 1", waves, 0));
     ps.push_back (std::make_unique<AudioParameterInt> (pid ("s_o1"), "Octava 1", -2, 2, 0));
@@ -83,7 +83,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout OhRightChordsProcessor::crea
     ps.push_back (std::make_unique<AudioParameterFloat> (pid ("s_ldepth"), "LFO cantidad", 0.f, 1.f, 0.f));
     ps.push_back (std::make_unique<AudioParameterFloat> (pid ("s_glide"), "Glide", 0.f, 1.f, 0.f));
     ps.push_back (std::make_unique<AudioParameterBool> (pid ("s_mono"), "Mono", false));
-    ps.push_back (std::make_unique<AudioParameterFloat> (pid ("s_level"), "Nivel sinte", NormalisableRange<float> (-24.f, 6.f, 0.1f), 0.f));
+    ps.push_back (std::make_unique<AudioParameterFloat> (pid ("s_wow"), "Cinta (wow)", 0.f, 1.f, 0.f));
+    ps.push_back (std::make_unique<AudioParameterFloat> (pid ("s_crush"), "Lo-fi", 0.f, 1.f, 0.f));
+    ps.push_back (std::make_unique<AudioParameterFloat> (pid ("s_penv"), U ("Env afinaci\xc3\xb3n"), -24.f, 24.f, 0.f));
+    ps.push_back (std::make_unique<AudioParameterFloat> (pid ("s_pdec"), U ("Decay afinaci\xc3\xb3n"), timeR, 0.08f));
+    ps.push_back (std::make_unique<AudioParameterFloat> (pid ("s_kdec"), "Cuerda: sustain", 0.f, 1.f, 0.6f));
+    ps.push_back (std::make_unique<AudioParameterFloat> (pid ("s_level"), "Nivel sinte", NormalisableRange<float> (-24.f, 18.f, 0.1f), 0.f));
     // delay (para todos los sonidos)
     ps.push_back (std::make_unique<AudioParameterFloat> (pid ("dly_mix"), "Delay", 0.f, 1.f, 0.f));
     ps.push_back (std::make_unique<AudioParameterChoice> (pid ("dly_time"), "Delay tiempo", StringArray { "1/16", "1/8", "1/8.", "1/4", "1/4." }, 2));
@@ -633,6 +638,7 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         cp.lrate = v ("s_lrate"); cp.ltgt = (int) v ("s_ltgt"); cp.ldepth = v ("s_ldepth");
         cp.glide = v ("s_glide"); cp.mono = v ("s_mono") > 0.5f;
         cp.level = juce::Decibels::decibelsToGain (v ("s_level"));
+        cp.wow = v ("s_wow"); cp.crush = v ("s_crush"); cp.penv = v ("s_penv"); cp.pdec = v ("s_pdec"); cp.kdec = v ("s_kdec");
         shared.toneMul = std::pow (2.f, (v ("tone") - 0.5f) * 4.f);
         const float atk = v ("attack");
         shared.attackAdd = atk * atk * 2.f;

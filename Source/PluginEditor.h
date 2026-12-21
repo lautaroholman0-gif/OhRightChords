@@ -340,6 +340,7 @@ private:
     ChoiceRow wave1, wave2, ftype, lfoDest;
     Bracket monoBtn { "mono" };
     Dial o1, o2, semi, fine, mix, sub, noise, uni, det, fm, glide, level, cut, res, drive, fenv, lrate, ldepth;
+    Dial wowD, crushD, penvD, pdecD, kdecD;
     std::array<std::unique_ptr<juce::Slider>, 8> envSliders;
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> envAtts;
     LfoView lfo;

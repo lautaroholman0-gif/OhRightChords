@@ -69,3 +69,19 @@ GRABADOR (TOMA)
   queda el clip con todos los acordes escritos nota por nota.
   También podés arrastrar un acorde suelto directo a Ableton.
   La toma se guarda con tu proyecto.
+
+--------------------------------------------------------------
+LIBRERÍA DE PRESETS (171)
+--------------------------------------------------------------
+Tocá el nombre del preset arriba: se abre un menú por categoría.
+  Keys 30 · Pads 30 · Leads 30 · Plucks 20 · Campanas 15
+  Cuerdas 10 · Órganos 10 · Atmósferas 10
+  + los originales (Acordes Nitrous, Leads Nitrous, Leads Utopia)
+Todos están nivelados para que suenen parejos al pasar de uno a otro.
+
+SINTE: SECCIÓN CARÁCTER (página sinte)
+  cinta   vaivén de cinta gastada (wow y flutter)
+  lo-fi   baja bits y frecuencia de muestreo
+  env af  la nota arranca desafinada y llega a su altura (+ arriba, - abajo)
+  dec af  cuánto tarda en llegar
+  cuerda  sustain de la onda "cuerda" (cuerda pulsada: guitarras, sitar, arpa)
