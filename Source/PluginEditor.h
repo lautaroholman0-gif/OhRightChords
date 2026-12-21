@@ -5,13 +5,16 @@
 // Estética "esquema": grafito, trazo fino, corchetes y verde lima
 namespace Sx
 {
-    const juce::Colour bg    { 0xFF3A3B39 };
-    const juce::Colour line  { 0xFF969792 };
-    const juce::Colour dim   { 0xFF686965 };
-    const juce::Colour text  { 0xFFB2B3AD };
-    const juce::Colour lime  { 0xFFD6E296 };
-    const juce::Colour dark  { 0xFF282927 };
-    const juce::Colour limeFill { 0xFF4E5242 };
+    // papel blanco, tinta negra y un azul eléctrico como acento
+    const juce::Colour bg    { 0xFFF3F4F1 };
+    const juce::Colour line  { 0xFF2B2C2A };
+    const juce::Colour dim   { 0xFF7D7E79 };
+    const juce::Colour text  { 0xFF1D1E1C };
+    const juce::Colour lime  { 0xFF2F45FF };   // acento (texto y rellenos)
+    const juce::Colour dark  { 0xFFFFFFFF };   // tinta sobre rellenos de acento o de texto
+    const juce::Colour limeFill { 0xFFDDE2FF };
+    const juce::Colour warm  { 0xFFD2561E };   // "sorpresa"
+    const juce::Colour keyBlack { 0xFF262725 };
 }
 
 juce::Font monoFont (float h, bool bold = false);
@@ -296,6 +299,8 @@ public:
     ~OhRightChordsEditor() override;
     void paint (juce::Graphics&) override;
     void resized() override;
+    void paintContent (juce::Graphics&);
+    void layoutContent();
     void showPage (int p);
     void testDrop (const juce::String& path, int x) { takeStrip.filesDropped ({ path }, x, 60); }
     void testRoll (int m, int b) { takeStrip.testRoll (m, b, true); }
@@ -303,6 +308,12 @@ public:
     bool shouldDropFilesWhenDraggedExternally (const juce::DragAndDropTarget::SourceDetails&, juce::StringArray& files, bool& canMove) override;
 
 private:
+    struct Canvas : juce::Component
+    {
+        std::function<void (juce::Graphics&)> painter;
+        void paint (juce::Graphics& g) override { if (painter) painter (g); }
+    } content;
+    static constexpr int kW = 1100, kH = 728;
     void applyHints (const ohr::Suggestion*);
     void updateKeyNames();
     int uiMask = 0, uiExt = 0, lastMapVersion = -1;

@@ -16,7 +16,7 @@ static juce::Typeface::Ptr typeface (int which)
     return tf[juce::jlimit (0, 3, which)];
 }
 
-juce::Font monoFont (float h, bool bold) { return juce::Font (juce::FontOptions (typeface (bold ? 1 : 0)).withHeight (h)); }
+juce::Font monoFont (float h, bool bold) { return juce::Font (juce::FontOptions (typeface (bold ? 1 : 0)).withHeight (h <= 11.f ? h + 1.f : h)); }
 juce::Font tallFont (float h, bool thin) { return juce::Font (juce::FontOptions (typeface (thin ? 3 : 2)).withHeight (h)); }
 
 static float textWidth (const juce::Font& f, const juce::String& s) { return juce::GlyphArrangement::getStringWidth (f, s); }
@@ -47,11 +47,11 @@ static juce::String intervalName (int i)
 SchemLookAndFeel::SchemLookAndFeel()
 {
     setDefaultSansSerifTypeface (typeface (0));
-    setColour (juce::PopupMenu::backgroundColourId, Sx::dark);
+    setColour (juce::PopupMenu::backgroundColourId, Sx::bg);
     setColour (juce::PopupMenu::textColourId, Sx::text);
     setColour (juce::PopupMenu::headerTextColourId, Sx::dim);
     setColour (juce::TextEditor::textColourId, Sx::text);
-    setColour (juce::TextEditor::backgroundColourId, Sx::dark);
+    setColour (juce::TextEditor::backgroundColourId, Sx::bg);
     setColour (juce::TextEditor::highlightColourId, Sx::lime.withAlpha (0.3f));
     setColour (juce::CaretComponent::caretColourId, Sx::lime);
     setColour (juce::AlertWindow::backgroundColourId, Sx::bg);
@@ -100,7 +100,7 @@ void SchemLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w,
 
 void SchemLookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int w, int h)
 {
-    g.fillAll (Sx::dark);
+    g.fillAll (Sx::bg);
     g.setColour (Sx::line);
     g.drawRect (0, 0, w, h);
 }
@@ -149,7 +149,7 @@ void SchemLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, b
 
 void SchemLookAndFeel::fillTextEditorBackground (juce::Graphics& g, int w, int h, juce::TextEditor&)
 {
-    g.setColour (Sx::dark);
+    g.setColour (juce::Colours::white);
     g.fillRect (0, 0, w, h);
 }
 
@@ -468,7 +468,7 @@ static const char* solfeo[12] = { "do", "do#", "re", "mib", "mi", "fa", "fa#", "
 
 static juce::Colour levelColour (int level)
 {
-    return level == 0 ? Sx::lime : level == 1 ? Sx::text : juce::Colour (0xFFE8A078);
+    return level == 0 ? Sx::lime : level == 1 ? Sx::text : Sx::warm;
 }
 
 // escribe un acorde (o varios) como archivo MIDI para arrastrar
@@ -991,7 +991,7 @@ void TakeStrip::paint (juce::Graphics& g)
     if (proc.recArmed.load())
     {
         const bool blink = (juce::Time::getMillisecondCounter() / 400) % 2 == 0;
-        g.setColour (juce::Colour (0xFFE8A078).withAlpha (blink ? 1.f : 0.4f));
+        g.setColour (Sx::warm.withAlpha (blink ? 1.f : 0.4f));
         g.setFont (monoFont (10.f));
         g.drawText (proc.hostBeat.load() >= 0 ? U ("grabando con ableton") : U ("grabando: dale play en ableton para ir a tiempo"),
                     l.withTrimmedRight (8.f).toNearestInt().removeFromTop (14), juce::Justification::centredRight);
@@ -1550,7 +1550,7 @@ void SchemKeyboard::drawWhiteNote (int note, juce::Graphics& g, juce::Rectangle<
 void SchemKeyboard::drawBlackNote (int note, juce::Graphics& g, juce::Rectangle<float> area, bool down, bool over, juce::Colour)
 {
     const bool zone = inZone (note);
-    g.setColour ((lit (note) && ! zone) || down ? Sx::lime : (over ? Sx::limeFill : Sx::dark));
+    g.setColour ((lit (note) && ! zone) || down ? Sx::lime : (over ? Sx::limeFill.darker (0.6f) : Sx::keyBlack));
     g.fillRect (area);
     g.setColour (Sx::line);
     g.drawRect (area, 1.f);
@@ -1688,12 +1688,28 @@ OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
     keyboard.setColour (juce::MidiKeyboardComponent::shadowColourId, juce::Colours::transparentBlack);
     keyboard.setColour (juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colours::transparentBlack);
     keyboard.setColour (juce::MidiKeyboardComponent::whiteNoteColourId, Sx::bg);
-    keyboard.setColour (juce::MidiKeyboardComponent::blackNoteColourId, Sx::dark);
+    keyboard.setColour (juce::MidiKeyboardComponent::blackNoteColourId, Sx::keyBlack);
     keyboard.setWantsKeyboardFocus (false);
+
+    // todo vive en un lienzo de 1100x728 que se escala (ventana agrandable)
+    for (auto* ch : juce::Array<juce::Component*> (getChildren()))
+    {
+        const bool vis = ch->isVisible();
+        content.addChildComponent (ch);
+        ch->setVisible (vis);
+    }
+    content.painter = [this] (juce::Graphics& g) { paintContent (g); };
+    addAndMakeVisible (content);
+    layoutContent();
 
     updateKeyNames();
     showPage (0);
-    setSize (1100, 728);
+    setResizable (true, true);
+    setResizeLimits (880, 582, 1980, 1310);
+    if (auto* cons = getConstrainer()) cons->setFixedAspectRatio ((double) kW / (double) kH);
+    const int savedW = (int) proc.apvts.state.getProperty ("uiW", 1320);
+    const int w = juce::jlimit (880, 1980, savedW);
+    setSize (w, juce::roundToInt (w * (double) kH / (double) kW));
     startTimerHz (30);
 }
 
@@ -1756,7 +1772,7 @@ void OhRightChordsEditor::applyHints (const ohr::Suggestion* sg)
     keyboard.dots.clear();
     int base = 60;
     if (! chordScreen.lastNotes.empty()) base = juce::jlimit (48, 72, (chordScreen.lastNotes.front() / 12) * 12);
-    auto colourOf = [] (int lv) { return lv == 0 ? Sx::lime : lv == 1 ? Sx::text : juce::Colour (0xFFE8A078); };
+    auto colourOf = [] (int lv) { return lv == 0 ? Sx::lime : lv == 1 ? Sx::text : Sx::warm; };
     if (sg != nullptr)
         keyboard.dots.push_back ({ base + sg->rootPc, colourOf (sg->level) }); // la tecla del acorde elegido
     else
@@ -1823,7 +1839,7 @@ void OhRightChordsEditor::showPage (int pg)
     if (page == 2) tabSinte.setToggleState (true, juce::dontSendNotification);
     for (int i = 0; i < 3; ++i) for (auto* c : pages[i]) c->setVisible (false);
     for (auto* c : pages[page]) c->setVisible (true);
-    repaint();
+    content.repaint();
 }
 
 void OhRightChordsEditor::timerCallback()
@@ -1873,14 +1889,14 @@ void OhRightChordsEditor::timerCallback()
 
 void OhRightChordsEditor::buildTexture()
 {
-    texture = juce::Image (juce::Image::RGB, getWidth(), getHeight(), true);
+    texture = juce::Image (juce::Image::RGB, kW, kH, true);
     juce::Graphics g (texture);
     g.fillAll (Sx::bg);
     juce::Random rnd (4);
-    for (int i = 0; i < getWidth() * getHeight() / 3; ++i)
+    for (int i = 0; i < kW * kH / 3; ++i)
     {
         g.setColour ((rnd.nextBool() ? juce::Colours::white : juce::Colours::black).withAlpha (0.025f + rnd.nextFloat() * 0.03f));
-        g.fillRect (rnd.nextInt (getWidth()), rnd.nextInt (getHeight()), 1, 1);
+        g.fillRect (rnd.nextInt (kW), rnd.nextInt (kH), 1, 1);
     }
 }
 
@@ -1893,7 +1909,12 @@ void OhRightChordsEditor::label (juce::Graphics& g, int x, int y, const juce::St
 
 void OhRightChordsEditor::paint (juce::Graphics& g)
 {
-    if (! texture.isValid() || texture.getWidth() != getWidth()) buildTexture();
+    g.fillAll (Sx::bg);
+}
+
+void OhRightChordsEditor::paintContent (juce::Graphics& g)
+{
+    if (! texture.isValid()) buildTexture();
     g.drawImageAt (texture, 0, 0);
 
     g.setColour (Sx::dim);
@@ -1963,6 +1984,14 @@ void OhRightChordsEditor::paint (juce::Graphics& g)
 }
 
 void OhRightChordsEditor::resized()
+{
+    const float sc = (float) getWidth() / (float) kW;
+    content.setBounds (0, 0, kW, kH);
+    content.setTransform (juce::AffineTransform::scale (sc));
+    proc.apvts.state.setProperty ("uiW", getWidth(), nullptr);
+}
+
+void OhRightChordsEditor::layoutContent()
 {
     auto dial = [] (Dial& d, int cx, int cy, int size) { d.setBounds (cx - size / 2, cy - size / 2, size, size + 16); };
 
