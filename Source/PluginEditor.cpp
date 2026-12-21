@@ -1947,7 +1947,7 @@ void OhRightChordsEditor::paint (juce::Graphics& g)
         label (g, 790, 230, "lfo");
         label (g, 26, 334, "osc 1");
         label (g, 26, 404, "osc 2");
-        label (g, 26, 504, U ("car\xc3\xa1cter"));
+        label (g, 26, 504, U ("car\xc3\xa1" "cter"));
         label (g, 700, 334, "filtro");
         label (g, 700, 470, "env vol");
         label (g, 880, 470, "env filtro");
