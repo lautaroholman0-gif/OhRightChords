@@ -480,25 +480,57 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     const Params p = readParams();
 
     // escuchar un acorde pedido desde la pantalla
+    auto flushPreview = [this]
+    {
+        // corta lo que estaba sonando de escucha: las notas prendidas se apagan ya, las que faltaban no salen
+        pending.erase (std::remove_if (pending.begin(), pending.end(), [] (const Pending& e) { return e.isPreview && e.on; }), pending.end());
+        for (auto& e : pending) if (e.isPreview && ! e.on) e.time = juce::jmin (e.time, sampleCounter);
+        playStart = -1;
+    };
     if (previewSeq.load() != lastPreviewSeq)
     {
         lastPreviewSeq = previewSeq.load();
-        pending.erase (std::remove_if (pending.begin(), pending.end(), [] (const Pending& e) { return e.isPreview; }), pending.end());
-        if (sampleCounter < previewEnd)
-            for (int nn : previewSounding) pending.push_back ({ sampleCounter, -2, false, p.chCh, nn, 0, false, false, true });
-        previewSounding.clear();
+        flushPreview();
         const int cnt = juce::jlimit (0, 12, previewCount.load());
         const auto len = (juce::int64) (sr * 0.9);
-        previewEnd = sampleCounter + len;
         for (int i = 0; i < cnt; ++i)
         {
             const int nn = previewNotes[(size_t) i].load();
             if (nn < 0 || nn > 127) continue;
             pending.push_back ({ sampleCounter, -2, true, p.chCh, nn, (juce::uint8) 96, false, false, true });
             pending.push_back ({ sampleCounter + len, -2, false, p.chCh, nn, 0, false, false, true });
-            previewSounding.push_back (nn);
         }
     }
+    // escuchar la toma una vez, al tempo del proyecto
+    if (playCmd.load() != lastPlayCmd)
+    {
+        const juce::ScopedTryLock tl (takeLock);
+        if (tl.isLocked())
+        {
+            lastPlayCmd = playCmd.load();
+            flushPreview();
+            if (playWanted.load())
+            {
+                playSpb = sr * 60.0 / juce::jmax (20.0, bpm);
+                playStart = sampleCounter;
+                double end = 0;
+                for (auto& c : take)
+                {
+                    const auto on = sampleCounter + (juce::int64) (c.start * playSpb);
+                    const auto off = sampleCounter + (juce::int64) ((c.start + c.len) * playSpb) - 64;
+                    for (int nn : c.notes)
+                    {
+                        pending.push_back ({ on, -2, true, p.chCh, nn, (juce::uint8) 96, false, false, true });
+                        pending.push_back ({ juce::jmax (on + 1, off), -2, false, p.chCh, nn, 0, false, false, true });
+                    }
+                    end = juce::jmax (end, c.start + c.len);
+                }
+                playEnd = sampleCounter + (juce::int64) (end * playSpb);
+            }
+        }
+    }
+    playBeatOut = (playStart >= 0 && sampleCounter < playEnd) ? (double) (sampleCounter - playStart) / playSpb : -1.0;
+    if (playStart >= 0 && sampleCounter >= playEnd) { playStart = -1; playWanted = false; }
 
     if (lastStyle != p.style)
     {
@@ -866,6 +898,8 @@ void OhRightChordsProcessor::getStateInformation (juce::MemoryBlock& dest)
             juce::StringArray ns; for (int nn : c.notes) ns.add (juce::String (nn));
             e.setProperty ("s", c.start, nullptr); e.setProperty ("l", c.len, nullptr);
             e.setProperty ("n", ns.joinIntoString (","), nullptr); e.setProperty ("name", c.name, nullptr);
+            e.setProperty ("k", c.locked, nullptr); e.setProperty ("r", c.rootPc, nullptr);
+            e.setProperty ("tm", c.mask, nullptr); e.setProperty ("te", c.ext, nullptr);
             tk.appendChild (e, nullptr);
         }
     }
@@ -891,6 +925,8 @@ void OhRightChordsProcessor::setStateInformation (const void* data, int size)
                 {
                     TakeChord c;
                     c.start = e.getProperty ("s"); c.len = e.getProperty ("l"); c.name = e.getProperty ("name").toString();
+                    c.locked = e.getProperty ("k", false); c.rootPc = e.getProperty ("r", -1);
+                    c.mask = e.getProperty ("tm", 0); c.ext = e.getProperty ("te", 0);
                     for (auto& t : juce::StringArray::fromTokens (e.getProperty ("n").toString(), ",", "")) c.notes.push_back (t.getIntValue());
                     take.push_back (c);
                 }

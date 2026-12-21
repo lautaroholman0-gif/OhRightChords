@@ -251,6 +251,9 @@ int main()
             if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) oe->selectFirstSuggestion();
             juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
             shot ("ui.png");
+            if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) oe->testRoll (2, 8);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+            shot ("ui_dado.png");
             { const juce::ScopedLock sl (p.takeLock); for (auto& c : p.take) std::printf ("  toma %.2f +%.2f %s (%d)\n", c.start, c.len, c.name.toRawUTF8(), (int) c.notes.size()); expect (p.take.size() >= 4, "la toma grabo los acordes: " + juce::String ((int) p.take.size())); }
             // soltar un .mid de 2 acordes en la toma (como si lo arrastraras)
             {
@@ -276,6 +279,46 @@ int main()
         if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) { oe->showPage (1); juce::MessageManager::getInstance()->runDispatchLoopUntil (200); shot ("ui_ajustes.png");
             oe->showPage (2); juce::MessageManager::getInstance()->runDispatchLoopUntil (200); shot ("ui_sinte.png"); oe->showPage (0); }
         std::printf ("capturas listas\n");
+        // muestra de audio: una tirada de dado por mood
+        {
+            ed.reset();
+            const int sounds[6] = { 2, 4, 1, 8, 7, 2 };
+            const double spb = 48000.0 * 60.0 / 100.0; // 100 bpm
+            juce::AudioBuffer<float> all (2, (int) (48000.0 * 6 * 11.0));
+            all.clear();
+            int writePos = 0;
+            ohr::Inspirer insp (11);
+            for (int m = 0; m < 6; ++m)
+            {
+                p.setCurrentProgram (sounds[m]);
+                setP (p, "style", 0.f); setP (p, "keyOn", 0.f); setP (p, "latch", 0.f); setP (p, "bassMode", 0.f);
+                p.uiHeldMask = 0; p.uiHeldExt = 0;
+                auto prog = insp.roll (m, 4, ohr::KeyGuess { 9, true }, {});
+                std::printf ("  %s:", ohr::moods()[(size_t) m].name); for (auto& c : prog) std::printf (" %s", c.name.c_str()); std::printf ("\n");
+                struct Ev { juce::int64 t; bool on; int n; };
+                std::vector<Ev> evs;
+                for (auto& c : prog) for (int n : c.notes) { evs.push_back ({ (juce::int64) (c.start * spb), true, n }); evs.push_back ({ (juce::int64) ((c.start + c.len) * spb) - 200, false, n }); }
+                const juce::int64 total = (juce::int64) (16 * spb + 48000 * 1.4);
+                juce::AudioBuffer<float> buf (2, 512);
+                for (juce::int64 t = 0; t < total; t += 512)
+                {
+                    juce::MidiBuffer mb;
+                    for (auto& e : evs) if (e.t >= t && e.t < t + 512)
+                        mb.addEvent (e.on ? juce::MidiMessage::noteOn (1, e.n, (juce::uint8) 92) : juce::MidiMessage::noteOff (1, e.n), (int) (e.t - t));
+                    p.processBlock (buf, mb);
+                    const int n = std::min (512, all.getNumSamples() - writePos);
+                    if (n <= 0) break;
+                    for (int ch = 0; ch < 2; ++ch) all.copyFrom (ch, writePos, buf, ch, 0, n);
+                    writePos += n;
+                }
+            }
+            juce::File f (juce::File::getCurrentWorkingDirectory().getChildFile ("dado_moods.wav"));
+            f.deleteFile();
+            all.applyGain (0.9f / juce::jmax (0.01f, all.getMagnitude (0, writePos)));
+            if (auto* fos = new juce::FileOutputStream (f))
+                if (auto w = std::unique_ptr<juce::AudioFormatWriter> (juce::WavAudioFormat().createWriterFor (fos, 48000.0, 2, 24, {}, 0)))
+                    w->writeFromAudioSampleBuffer (all, 0, writePos);
+        }
         ed.reset();
         p.releaseResources();
     }

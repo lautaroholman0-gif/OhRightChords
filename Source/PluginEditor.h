@@ -1,5 +1,6 @@
 #pragma once
 #include "PluginProcessor.h"
+#include "Inspire.h"
 
 // Estética "esquema": grafito, trazo fino, corchetes y verde lima
 namespace Sx
@@ -190,6 +191,10 @@ public:
     void itemDropped (const SourceDetails&) override;
     void tick();
     Bracket recBtn { U ("\xe2\x97\x8f grabar"), 12.f }, clearBtn { "borrar", 12.f }, exportBtn { "arrastrar toma", 12.f };
+    Bracket moodBtn { "oscuro", 12.f }, barsBtn { "4 compases", 12.f }, rollBtn { "tirar dado", 12.f }, varyBtn { "variar", 12.f },
+            undoBtn { "deshacer", 12.f }, playBtn { U ("\xe2\x96\xb6 escuchar"), 12.f };
+    std::function<ohr::KeyGuess()> getKey;
+    void testRoll (int m, int b, bool lockSecond) { mood = m; barCount = b; refreshLabels(); roll(); std::vector<TakeChord> t; { const juce::ScopedLock sl (proc.takeLock); t = proc.take; } if (lockSecond && t.size() > 1) { t[1].locked = true; proc.setTake (t); } }
 private:
     juce::Rectangle<float> lane() const { return { 0.f, 30.f, (float) getWidth(), (float) getHeight() - 30.f }; }
     double bars() const;
@@ -200,6 +205,16 @@ private:
     int lastVersion = -1;
     double dropBeat = -1, playBeat = -1;
     bool exporting = false;
+    int mood = 0, barCount = 4;
+    ohr::Inspirer inspirer;
+    std::vector<TakeChord> undo;
+    void roll();
+    void vary();
+    void play();
+    void refreshLabels();
+    juce::Rectangle<float> lockArea (const TakeChord&) const;
+    std::vector<ohr::GenChord> toGen() const;
+    void fromGen (const std::vector<ohr::GenChord>&);
 };
 
 // selector de preset en la cabecera: < nombre >
@@ -283,6 +298,7 @@ public:
     void resized() override;
     void showPage (int p);
     void testDrop (const juce::String& path, int x) { takeStrip.filesDropped ({ path }, x, 60); }
+    void testRoll (int m, int b) { takeStrip.testRoll (m, b, true); }
     void selectFirstSuggestion() { for (auto& c : chordScreen.cards) if (c.valid) { c.onPick (c); break; } }
     bool shouldDropFilesWhenDraggedExternally (const juce::DragAndDropTarget::SourceDetails&, juce::StringArray& files, bool& canMove) override;
 

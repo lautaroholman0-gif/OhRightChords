@@ -18,7 +18,7 @@ namespace ID
 }
 
 // un acorde dentro de la toma (tiempos en negras desde el inicio de la toma)
-struct TakeChord { double start = 0, len = 4; std::vector<int> notes; juce::String name; int recId = 0; };
+struct TakeChord { double start = 0, len = 4; std::vector<int> notes; juce::String name; int recId = 0; bool locked = false; int rootPc = -1, mask = 0, ext = 0; };
 
 class OhRightChordsProcessor : public juce::AudioProcessor
 {
@@ -82,6 +82,11 @@ public:
 
     // ---- escuchar un acorde (sugerencias, toma) ----
     void preview (const std::vector<int>& notes);
+    // escuchar la toma entera una vez
+    std::atomic<int> playCmd { 0 };
+    std::atomic<bool> playWanted { false };
+    std::atomic<double> playBeatOut { -1.0 };
+    void setTake (const std::vector<TakeChord>& t) { const juce::ScopedLock sl (takeLock); take = t; openChords.clear(); ++takeVersion; }
 
 private:
     struct Params
@@ -123,8 +128,9 @@ private:
     double blockBeat = 0, beatsPerSample = 0, internalBeat = 0;
     std::array<std::atomic<int>, 12> previewNotes {};
     std::atomic<int> previewCount { 0 }, previewSeq { 0 };
-    int lastPreviewSeq = 0;
-    juce::int64 previewEnd = 0;
+    int lastPreviewSeq = 0, lastPlayCmd = 0;
+    juce::int64 playStart = -1, playEnd = 0;
+    double playSpb = 24000.0;
     std::vector<int> previewSounding;
 
     Params readParams() const;

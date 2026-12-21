@@ -823,15 +823,119 @@ void ChordScreen::paint (juce::Graphics& g)
 //==============================================================================
 TakeStrip::TakeStrip (OhRightChordsProcessor& p) : proc (p)
 {
-    for (auto* b : { &recBtn, &clearBtn, &exportBtn }) addAndMakeVisible (b);
+    for (auto* b : { &recBtn, &clearBtn, &exportBtn, &moodBtn, &barsBtn, &rollBtn, &varyBtn, &undoBtn, &playBtn }) addAndMakeVisible (b);
+    mood = juce::jlimit (0, (int) ohr::moods().size() - 1, (int) proc.apvts.state.getProperty ("mood", 0));
+    barCount = (int) proc.apvts.state.getProperty ("bars", 4) == 8 ? 8 : 4;
+    moodBtn.onClick = [this]
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader ("mood del dado");
+        for (int i = 0; i < (int) ohr::moods().size(); ++i) m.addItem (i + 1, U (ohr::moods()[(size_t) i].label), true, i == mood);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&moodBtn), [this] (int r)
+        {
+            if (r <= 0) return;
+            mood = r - 1;
+            proc.apvts.state.setProperty ("mood", mood, nullptr);
+            refreshLabels();
+        });
+    };
+    barsBtn.onClick = [this] { barCount = barCount == 4 ? 8 : 4; proc.apvts.state.setProperty ("bars", barCount, nullptr); refreshLabels(); };
+    rollBtn.onClick = [this] { roll(); };
+    varyBtn.onClick = [this] { vary(); };
+    undoBtn.onClick = [this] { if (undo.empty()) return; proc.setTake (undo); undo.clear(); refreshLabels(); play(); };
+    playBtn.onClick = [this]
+    {
+        proc.playWanted = proc.playBeatOut.load() < 0;
+        ++proc.playCmd;
+    };
+    refreshLabels();
     recBtn.setClickingTogglesState (true);
     recBtn.onClick = [this] { proc.recArmed = recBtn.getToggleState(); repaint(); };
     clearBtn.onClick = [this] { proc.takeClear(); };
     exportBtn.addMouseListener (this, false);
 }
 
+void TakeStrip::refreshLabels()
+{
+    moodBtn.setButtonText (U ("mood: ") + U (ohr::moods()[(size_t) mood].label) + " v");
+    barsBtn.setButtonText (juce::String (barCount) + " compases");
+    undoBtn.setEnabled (! undo.empty());
+    resized();
+    repaint();
+}
+
+std::vector<ohr::GenChord> TakeStrip::toGen() const
+{
+    std::vector<ohr::GenChord> g;
+    for (auto& c : view)
+    {
+        ohr::GenChord x;
+        x.start = c.start; x.len = c.len; x.notes = c.notes; x.name = c.name.toStdString(); x.locked = c.locked;
+        if (c.rootPc >= 0) { x.rootPc = c.rootPc; x.mask = c.mask; x.ext = c.ext; }
+        else if (! c.notes.empty())
+        {
+            uint32_t im = 0; const int r = c.notes.front();
+            for (int n : c.notes) im |= 1u << ((n - r) % 24);
+            x.rootPc = r % 12;
+            ohr::fromIntervalMask (im, x.mask, x.ext);
+        }
+        g.push_back (x);
+    }
+    return g;
+}
+
+void TakeStrip::fromGen (const std::vector<ohr::GenChord>& g)
+{
+    std::vector<TakeChord> t;
+    for (auto& x : g)
+    {
+        TakeChord c;
+        c.start = x.start; c.len = x.len; c.notes = x.notes; c.name = U (x.name.c_str()); c.locked = x.locked;
+        c.rootPc = x.rootPc; c.mask = x.mask; c.ext = x.ext;
+        t.push_back (c);
+    }
+    proc.setTake (t);
+}
+
+void TakeStrip::roll()
+{
+    if (! view.empty()) undo = view;
+    fromGen (inspirer.roll (mood, barCount, getKey ? getKey() : ohr::KeyGuess {}, toGen()));
+    refreshLabels();
+    play();
+}
+
+void TakeStrip::vary()
+{
+    if (view.empty()) { roll(); return; }
+    undo = view;
+    fromGen (inspirer.vary (toGen(), getKey ? getKey() : ohr::KeyGuess {}, mood));
+    refreshLabels();
+    play();
+}
+
+void TakeStrip::play()
+{
+    proc.playWanted = true;
+    ++proc.playCmd;
+}
+
+juce::Rectangle<float> TakeStrip::lockArea (const TakeChord& c) const
+{
+    const auto l = lane();
+    const double beats = bars() * 4.0;
+    const float x1 = l.getX() + l.getWidth() * (float) ((c.start + c.len) / beats);
+    return { x1 - 58.f, l.getY() + 20.f, 52.f, 16.f };
+}
+
 void TakeStrip::resized()
 {
+    int x = 50;
+    for (auto* b : { &moodBtn, &barsBtn, &rollBtn, &varyBtn, &undoBtn, &playBtn })
+    {
+        b->setBounds (x, 2, b->idealWidth(), 22);
+        x += b->idealWidth() + 8;
+    }
     exportBtn.setBounds (getWidth() - exportBtn.idealWidth(), 2, exportBtn.idealWidth(), 22);
     clearBtn.setBounds (exportBtn.getX() - 10 - clearBtn.idealWidth(), 2, clearBtn.idealWidth(), 22);
     recBtn.setBounds (clearBtn.getX() - 10 - recBtn.idealWidth(), 2, recBtn.idealWidth(), 22);
@@ -841,7 +945,7 @@ double TakeStrip::bars() const
 {
     double end = 0;
     for (auto& c : view) end = juce::jmax (end, c.start + c.len);
-    return juce::jmax (4.0, std::ceil ((end + 0.01) / 4.0) + (dropBeat >= 0 || proc.recArmed.load() ? 1.0 : 0.0));
+    return juce::jmax (4.0, std::ceil ((end - 0.01) / 4.0) + (dropBeat >= 0 || proc.recArmed.load() ? 1.0 : 0.0));
 }
 
 double TakeStrip::beatAt (float x) const
@@ -870,7 +974,10 @@ void TakeStrip::tick()
         repaint();
     }
     if (recBtn.getToggleState() != proc.recArmed.load()) recBtn.setToggleState (proc.recArmed.load(), juce::dontSendNotification);
-    if (proc.recArmed.load()) repaint();
+    const bool playing = proc.playBeatOut.load() >= 0;
+    const auto want = playing ? U ("\xe2\x96\xa0 parar") : U ("\xe2\x96\xb6 escuchar");
+    if (playBtn.getButtonText() != want) { playBtn.setButtonText (want); resized(); }
+    if (proc.recArmed.load() || playing) repaint();
 }
 
 void TakeStrip::paint (juce::Graphics& g)
@@ -878,18 +985,16 @@ void TakeStrip::paint (juce::Graphics& g)
     g.setFont (monoFont (11.f));
     g.setColour (Sx::dim);
     g.drawText ("toma", 0, 4, 60, 18, juce::Justification::centredLeft);
-    g.setColour (Sx::text);
     const int nb = (int) bars();
-    g.drawText (juce::String (view.size()) + " acordes  /  " + juce::String (nb) + " compases", 52, 4, 300, 18, juce::Justification::centredLeft);
+    const auto l = lane();
     if (proc.recArmed.load())
     {
         const bool blink = (juce::Time::getMillisecondCounter() / 400) % 2 == 0;
         g.setColour (juce::Colour (0xFFE8A078).withAlpha (blink ? 1.f : 0.4f));
-        g.drawText (proc.hostBeat.load() >= 0 ? U ("grabando con ableton") : U ("grabando (dale play en ableton para ir a tiempo)"),
-                    260, 4, 400, 18, juce::Justification::centredLeft);
+        g.setFont (monoFont (10.f));
+        g.drawText (proc.hostBeat.load() >= 0 ? U ("grabando con ableton") : U ("grabando: dale play en ableton para ir a tiempo"),
+                    l.withTrimmedRight (8.f).toNearestInt().removeFromTop (14), juce::Justification::centredRight);
     }
-
-    const auto l = lane();
     g.setColour (Sx::line);
     g.drawRect (l, 1.f);
     const double beats = bars() * 4.0;
@@ -918,12 +1023,28 @@ void TakeStrip::paint (juce::Graphics& g)
             const int lo = c.notes.front(), hi = juce::jmax (lo + 12, c.notes.back());
             for (int n : c.notes)
             {
-                const float y = r.getBottom() - 4.f - (r.getHeight() - 26.f) * (float) (n - lo) / (float) (hi - lo);
+                const float y = r.getBottom() - 4.f - (r.getHeight() - 40.f) * (float) (n - lo) / (float) (hi - lo);
                 g.fillRect (r.getX() + 3.f, y, r.getWidth() - 6.f, 2.f);
             }
         }
         g.setFont (tallFont (20.f));
         g.drawText (c.name, r.reduced (5.f, 2.f), juce::Justification::topLeft, true);
+        if (r.getWidth() > 120.f || c.locked)
+        {
+            const auto la = lockArea (c);
+            g.setFont (monoFont (10.f, c.locked));
+            if (c.locked) { g.setColour (Sx::lime); g.fillRect (la); g.setColour (Sx::dark); }
+            else g.setColour (Sx::dim);
+            g.drawText (c.locked ? "fijo" : "[ fijar ]", la, juce::Justification::centred);
+        }
+        if (c.locked) { g.setColour (Sx::lime); g.drawRect (r.expanded (2.f), 1.f); }
+    }
+    const double pb = proc.playBeatOut.load();
+    if (pb >= 0)
+    {
+        const float x = l.getX() + l.getWidth() * (float) (pb / beats);
+        g.setColour (Sx::text);
+        g.fillRect (x - 0.75f, l.getY(), 1.5f, l.getHeight());
     }
 
     if (dropBeat >= 0)
@@ -936,7 +1057,7 @@ void TakeStrip::paint (juce::Graphics& g)
     {
         g.setColour (Sx::dim);
         g.setFont (monoFont (12.f));
-        g.drawText (U ("prend\xc3\xa9 \xe2\x97\x8f grabar y toc\xc3\xa1, o arrastr\xc3\xa1 ac\xc3\xa1 un acorde o una sugerencia"), l.reduced (14.f, 0.f).toNearestInt(), juce::Justification::centred);
+        g.drawText (U ("tir\xc3\xa1 el dado para arrancar, prend\xc3\xa9 \xe2\x97\x8f grabar y toc\xc3\xa1, o arrastr\xc3\xa1 ac\xc3\xa1 un acorde"), l.reduced (14.f, 0.f).toNearestInt(), juce::Justification::centred);
     }
 }
 
@@ -946,6 +1067,13 @@ void TakeStrip::mouseUp (const juce::MouseEvent& e)
     const int i = chordAt (e.getPosition());
     if (i < 0) return;
     if (e.mods.isPopupMenu()) { proc.takeRemove (i); return; }
+    if (lockArea (view[(size_t) i]).contains (e.position))
+    {
+        auto t = view;
+        t[(size_t) i].locked = ! t[(size_t) i].locked;
+        proc.setTake (t);
+        return;
+    }
     proc.preview (view[(size_t) i].notes);
 }
 
@@ -1501,6 +1629,7 @@ OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
         updateKeyNames();
     };
     chordScreen.onSelect = [this] (const ohr::Suggestion* sg) { applyHints (sg); };
+    takeStrip.getKey = [this] { return chordScreen.key(); };
     pages[0].insert (pages[0].end(), { &chordScreen, &learnBtn, &takeStrip, &presetNav, &soundSel, &settingsBtn });
 
     // ---- ajustes de toque
