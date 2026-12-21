@@ -87,6 +87,9 @@ public:
     std::atomic<int> playCmd { 0 };
     std::atomic<bool> playWanted { false };
     std::atomic<double> playBeatOut { -1.0 };
+    std::atomic<bool> loopOn { false };
+    std::atomic<int> loopBars { 4 };
+    std::atomic<double> loopLenOut { 16.0 };
     void setTake (const std::vector<TakeChord>& t) { const juce::ScopedLock sl (takeLock); take = t; openChords.clear(); ++takeVersion; }
 
 private:
@@ -95,6 +98,7 @@ private:
         int typeMask = 0; uint8_t ext = 0; int playStyle = 0; bool secret = true, latch = true;
         bool keyOn = false; int keyRoot = 0, scale = 0;
         int voicing = 0, octave = 0, transpose = 0;
+        bool fixReg = true;
         int style = 0; float speed = 0.5f; int rate = 3; int pattern = 0;
         int bassMode = 0, bassOct = 1;
         int chCh = 1, chBass = 3;
@@ -111,11 +115,15 @@ private:
     {
         juce::int64 time; int chordId; bool on; int ch; int note; juce::uint8 vel; bool isArp; bool isBass;
         bool isPreview = false;
+        bool isPlay = false; // de la toma (escuchar / loop)
     };
-    struct RecEvent { double beat; int note; bool on; int id; };
+    struct RecEvent { double beat; int note; bool on; int id; bool loop; };
     juce::AbstractFifo recFifo { 4096 };
     std::array<RecEvent, 4096> recBuf {};
     void pushRec (double beat, int note, bool on, int id);
+    void schedulePass (juce::int64 from, int ch);
+    bool recLoopNow = false;
+    double loopLenNow = 16.0;
     void drainRecorder();
     void removeOverlaps (size_t keep);
     struct Drainer : juce::Timer

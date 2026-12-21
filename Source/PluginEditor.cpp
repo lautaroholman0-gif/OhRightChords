@@ -824,9 +824,18 @@ void ChordScreen::paint (juce::Graphics& g)
 //==============================================================================
 TakeStrip::TakeStrip (OhRightChordsProcessor& p) : proc (p)
 {
-    for (auto* b : { &recBtn, &clearBtn, &exportBtn, &moodBtn, &barsBtn, &rollBtn, &varyBtn, &undoBtn, &playBtn }) addAndMakeVisible (b);
+    for (auto* b : { &recBtn, &clearBtn, &exportBtn, &moodBtn, &barsBtn, &rollBtn, &varyBtn, &undoBtn, &playBtn, &loopBtn }) addAndMakeVisible (b);
+    loopBtn.setClickingTogglesState (true);
+    loopBtn.onClick = [this]
+    {
+        proc.loopOn = loopBtn.getToggleState();
+        proc.loopBars = barCount;
+        if (proc.loopOn.load() && proc.playBeatOut.load() < 0) play();   // como el Orchid: loop y a tocar encima
+        if (! proc.loopOn.load() && proc.playBeatOut.load() >= 0) { proc.playWanted = false; ++proc.playCmd; }
+    };
     mood = juce::jlimit (0, (int) ohr::moods().size() - 1, (int) proc.apvts.state.getProperty ("mood", 0));
-    barCount = (int) proc.apvts.state.getProperty ("bars", 4) == 8 ? 8 : 4;
+    barCount = juce::jlimit (1, 8, (int) proc.apvts.state.getProperty ("bars", 4));
+    proc.loopBars = barCount;
     moodBtn.onClick = [this]
     {
         juce::PopupMenu m;
@@ -840,7 +849,12 @@ TakeStrip::TakeStrip (OhRightChordsProcessor& p) : proc (p)
             refreshLabels();
         });
     };
-    barsBtn.onClick = [this] { barCount = barCount == 4 ? 8 : 4; proc.apvts.state.setProperty ("bars", barCount, nullptr); refreshLabels(); };
+    barsBtn.onClick = [this]
+    {
+        barCount = barCount == 1 ? 2 : barCount == 2 ? 4 : barCount == 4 ? 8 : 1;
+        proc.loopBars = barCount;
+        proc.apvts.state.setProperty ("bars", barCount, nullptr); refreshLabels();
+    };
     rollBtn.onClick = [this] { roll(); };
     varyBtn.onClick = [this] { vary(); };
     undoBtn.onClick = [this] { if (undo.empty()) return; proc.setTake (undo); undo.clear(); refreshLabels(); play(); };
@@ -851,7 +865,12 @@ TakeStrip::TakeStrip (OhRightChordsProcessor& p) : proc (p)
     };
     refreshLabels();
     recBtn.setClickingTogglesState (true);
-    recBtn.onClick = [this] { proc.recArmed = recBtn.getToggleState(); repaint(); };
+    recBtn.onClick = [this]
+    {
+        if (recBtn.getToggleState()) { undo = view; refreshLabels(); } // deshacer saca lo que grabes en esta pasada
+        proc.recArmed = recBtn.getToggleState();
+        repaint();
+    };
     clearBtn.onClick = [this] { proc.takeClear(); };
     exportBtn.addMouseListener (this, false);
 }
@@ -859,7 +878,7 @@ TakeStrip::TakeStrip (OhRightChordsProcessor& p) : proc (p)
 void TakeStrip::refreshLabels()
 {
     moodBtn.setButtonText (U ("mood: ") + U (ohr::moods()[(size_t) mood].label) + " v");
-    barsBtn.setButtonText (juce::String (barCount) + " compases");
+    barsBtn.setButtonText (juce::String (barCount) + (barCount == 1 ? U (" comp\xc3\xa1s") : " compases"));
     undoBtn.setEnabled (! undo.empty());
     resized();
     repaint();
@@ -932,7 +951,7 @@ juce::Rectangle<float> TakeStrip::lockArea (const TakeChord& c) const
 void TakeStrip::resized()
 {
     int x = 50;
-    for (auto* b : { &moodBtn, &barsBtn, &rollBtn, &varyBtn, &undoBtn, &playBtn })
+    for (auto* b : { &moodBtn, &barsBtn, &rollBtn, &varyBtn, &undoBtn, &playBtn, &loopBtn })
     {
         b->setBounds (x, 2, b->idealWidth(), 22);
         x += b->idealWidth() + 8;
@@ -946,6 +965,7 @@ double TakeStrip::bars() const
 {
     double end = 0;
     for (auto& c : view) end = juce::jmax (end, c.start + c.len);
+    if (proc.loopOn.load()) return juce::jmax ((double) barCount, std::ceil ((end - 0.01) / 4.0));
     return juce::jmax (4.0, std::ceil ((end - 0.01) / 4.0) + (dropBeat >= 0 || proc.recArmed.load() ? 1.0 : 0.0));
 }
 
@@ -975,6 +995,7 @@ void TakeStrip::tick()
         repaint();
     }
     if (recBtn.getToggleState() != proc.recArmed.load()) recBtn.setToggleState (proc.recArmed.load(), juce::dontSendNotification);
+    if (loopBtn.getToggleState() != proc.loopOn.load()) loopBtn.setToggleState (proc.loopOn.load(), juce::dontSendNotification);
     const bool playing = proc.playBeatOut.load() >= 0;
     const auto want = playing ? U ("\xe2\x96\xa0 parar") : U ("\xe2\x96\xb6 escuchar");
     if (playBtn.getButtonText() != want) { playBtn.setButtonText (want); resized(); }
@@ -1642,7 +1663,21 @@ OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
     };
     chordScreen.onSelect = [this] (const ohr::Suggestion* sg) { applyHints (sg); };
     takeStrip.getKey = [this] { return chordScreen.key(); };
-    pages[0].insert (pages[0].end(), { &chordScreen, &learnBtn, &takeStrip, &presetNav, &soundSel, &settingsBtn });
+    pages[0].insert (pages[0].end(), { &chordScreen, &learnBtn, &takeStrip, &presetNav, &soundSel, &settingsBtn, &viewBtn });
+    // vista simple (como el Orchid): 8 botones, una octava, voicing y loop
+    octaveKb = std::make_unique<SchemKeyboard> (p);
+    octaveKb->setAvailableRange (60, 71);
+    octaveKb->setScrollButtonsVisible (false);
+    octaveKb->setOctaveForMiddleC (3);
+    octaveKb->setColour (juce::MidiKeyboardComponent::shadowColourId, juce::Colours::transparentBlack);
+    octaveKb->setColour (juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colours::transparentBlack);
+    octaveKb->setColour (juce::MidiKeyboardComponent::whiteNoteColourId, Sx::bg);
+    octaveKb->setColour (juce::MidiKeyboardComponent::blackNoteColourId, Sx::keyBlack);
+    octaveKb->setWantsKeyboardFocus (false);
+    btnAtts.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, "fixreg", regDot));
+    for (auto& pd : pads) pages[3].push_back (pd.get());
+    pages[3].insert (pages[3].end(), { octaveKb.get(), &voicing, &octave, &regDot, &takeStrip, &presetNav, &soundSel, &settingsBtn, &viewBtn, &learnBtn });
+    viewBtn.onClick = [this] { showPage (page == 3 ? 0 : 3); proc.apvts.state.setProperty ("view", page, nullptr); };
 
     // ---- ajustes de toque
     for (auto* b : { &zoneBtn, &secretBtn, &keyOnBtn, &monoBtn, &latchBtn }) b->setClickingTogglesState (true);
@@ -1703,7 +1738,7 @@ OhRightChordsEditor::OhRightChordsEditor (OhRightChordsProcessor& p)
     layoutContent();
 
     updateKeyNames();
-    showPage (0);
+    showPage ((int) proc.apvts.state.getProperty ("view", 0) == 3 ? 3 : 0);
     setResizable (true, true);
     setResizeLimits (880, 582, 1980, 1310);
     if (auto* cons = getConstrainer()) cons->setFixedAspectRatio ((double) kW / (double) kH);
@@ -1832,13 +1867,49 @@ bool OhRightChordsEditor::shouldDropFilesWhenDraggedExternally (const juce::Drag
     return true;
 }
 
+void OhRightChordsEditor::layoutPage()
+{
+    auto dial = [] (Dial& d, int cx, int cy, int size) { d.setBounds (cx - size / 2, cy - size / 2, size, size + 16); };
+    viewBtn.setBounds (settingsBtn.getX() - 12 - viewBtn.idealWidth(), 22, viewBtn.idealWidth(), 24);
+    if (page == 3)
+    {
+        // izquierda: tipos arriba, extensiones abajo
+        for (int i = 0; i < 8; ++i)
+        {
+            const int col = i % 4, row = i / 4;
+            pads[(size_t) i]->setBounds (40 + col * 118, 236 + row * 140, 112, 122);
+        }
+        dial (voicing, 572, 300, 72);
+        dial (octave, 572, 430, 56);
+        regDot.setBounds (520, 240, 110, 20);
+        octaveKb->setBounds (636, 236, 438, 262);
+        octaveKb->setKeyWidth (438.f / 7.f);
+        takeStrip.setBounds (26, 548, 1048, 150);
+        learnBtn.setBounds (40, 208, learnBtn.idealWidth(), 20);
+    }
+    else
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            const int cx = 92 + i * 122 + (i >= 4 ? 48 : 0);
+            pads[(size_t) i]->setBounds (cx - 50, 314, 100, 100);
+        }
+        takeStrip.setBounds (26, 420, 1048, 120);
+        learnBtn.setBounds (1074 - learnBtn.idealWidth(), 292, learnBtn.idealWidth(), 20);
+        dial (voicing, 724, 112, 46); dial (octave, 844, 112, 46);
+    }
+}
+
 void OhRightChordsEditor::showPage (int pg)
 {
-    page = juce::jlimit (0, 2, pg);
+    page = juce::jlimit (0, 3, pg);
     if (page == 1) tabTocar.setToggleState (true, juce::dontSendNotification);
     if (page == 2) tabSinte.setToggleState (true, juce::dontSendNotification);
-    for (int i = 0; i < 3; ++i) for (auto* c : pages[i]) c->setVisible (false);
+    for (int i = 0; i < 4; ++i) for (auto* c : pages[i]) c->setVisible (false);
     for (auto* c : pages[page]) c->setVisible (true);
+    keyboard.setVisible (page != 3);
+    viewBtn.setButtonText (page == 3 ? "completa" : "simple");
+    layoutPage();
     content.repaint();
 }
 
@@ -1884,6 +1955,11 @@ void OhRightChordsEditor::timerCallback()
 
     chordScreen.tick();
     takeStrip.tick();
+    if (page == 3 && (proc.dispRoot.load() != lastDispRoot || proc.dispMask.load() != lastDispMask || proc.dispHeld.load()))
+    {
+        lastDispRoot = proc.dispRoot.load(); lastDispMask = proc.dispMask.load();
+        content.repaint (26, 58, 1048, 140);
+    }
     if (page == 2) { synthScreen.repaint(); lfo.repaint(); }
 }
 
@@ -1928,7 +2004,7 @@ void OhRightChordsEditor::paintContent (juce::Graphics& g)
 
     // botones de control en el piano
     const bool zone = proc.apvts.getRawParameterValue ("zone")->load() > 0.5f;
-    if (zone)
+    if (zone && page != 3)
     {
         int lo = 127, hi = 0;
         for (auto& m : proc.noteMap) if (m.load() >= 36) { lo = juce::jmin (lo, m.load()); hi = juce::jmax (hi, m.load()); }
@@ -1943,6 +2019,35 @@ void OhRightChordsEditor::paintContent (juce::Graphics& g)
         }
     }
 
+    if (page == 3)
+    {
+        // pantalla: el acorde que suena
+        g.setColour (Sx::line);
+        g.drawRect (26, 58, 1048, 140, 1);
+        const int root = proc.dispRoot.load();
+        if (root >= 0)
+        {
+            const auto sfx = juce::String (ohr::chordSuffix (proc.dispMask.load()));
+            g.setColour (proc.dispHeld.load() ? Sx::lime : Sx::lime.withAlpha (0.45f));
+            g.setFont (tallFont (110.f));
+            g.drawText (juce::String (ohr::noteName (root)) + sfx, 44, 66, 640, 124, juce::Justification::centredLeft);
+            juce::String ns;
+            const uint64_t lo = proc.dispNotesLo.load(), hi = proc.dispNotesHi.load();
+            for (int n = 0; n < 128; ++n)
+                if (n < 64 ? ((lo >> n) & 1ull) : ((hi >> (n - 64)) & 1ull)) ns << ohr::noteName (n) << juce::String (n / 12 - 2) << "  ";
+            g.setFont (monoFont (14.f));
+            g.setColour (Sx::text);
+            g.drawText (ns, 700, 120, 360, 24, juce::Justification::centredRight);
+        }
+        else
+        {
+            g.setColour (Sx::dim);
+            g.setFont (monoFont (15.f));
+            g.drawText (U ("mantené un tipo con la izquierda y tocá una tecla con la derecha"), 44, 66, 1000, 124, juce::Justification::centredLeft);
+        }
+        label (g, 40, 512, U ("tipos arriba, extensiones abajo (se suman)"));
+        label (g, 636, 512, U ("la tecla elige la fundamental; voicing elige la inversi\xc3\xb3n"));
+    }
     if (page == 0)
     {
         label (g, 32, 296, "tipo  (mantener apretado)");
@@ -1963,7 +2068,7 @@ void OhRightChordsEditor::paintContent (juce::Graphics& g)
         label (g, 26, 340, "fx");
         label (g, 470, 340, "bajo");
     }
-    else
+    else if (page == 2)
     {
         label (g, 790, 230, "lfo");
         label (g, 26, 334, "osc 1");
@@ -1998,8 +2103,8 @@ void OhRightChordsEditor::layoutContent()
     // cabecera
     presetNav.setBounds (210, 22, 300, 24);
     soundSel.setBounds (530, 23, soundSel.idealWidth() + 40, 22);
-    soundDot.setBounds (790, 24, 80, 20);
-    midiDot.setBounds (880, 24, 100, 20);
+    soundDot.setBounds (730, 24, 80, 20);
+    midiDot.setBounds (810, 24, 90, 20);
     settingsBtn.setBounds (1074 - settingsBtn.idealWidth(), 22, settingsBtn.idealWidth(), 24);
     tabTocar.setBounds (210, 22, tabTocar.idealWidth(), 24);
     tabSinte.setBounds (210 + tabTocar.idealWidth() + 6, 22, tabSinte.idealWidth(), 24);

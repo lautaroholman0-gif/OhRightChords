@@ -1,0 +1,6 @@
+#!/bin/sh
+# Ableton no toma la salida MIDI de los Audio Units: sacamos el AU viejo de OhRightChords
+# para que en Ableton quede solo la VST3 (si elegís también el AU, se vuelve a instalar después).
+rm -rf "/Library/Audio/Plug-Ins/Components/OhRightChords.component"
+killall -9 AudioComponentRegistrar >/dev/null 2>&1 || true
+exit 0

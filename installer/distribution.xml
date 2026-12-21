@@ -6,13 +6,13 @@
     <options customize="allow" require-scripts="false" hostArchitectures="arm64,x86_64"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <choices-outline>
-        <line choice="au"/>
         <line choice="vst3"/>
+        <line choice="au"/>
     </choices-outline>
-    <choice id="au" title="Audio Unit (Ableton, Logic)" description="OhRightChords.component">
+    <choice id="au" title="Audio Unit (solo para Logic)" description="En Ableton usá la VST3: Ableton no toma la salida MIDI de los Audio Units." start_selected="false">
         <pkg-ref id="com.ohright.ohrightchords.au"/>
     </choice>
-    <choice id="vst3" title="VST3 (Ableton, FL Studio, Cubase)" description="OhRightChords.vst3">
+    <choice id="vst3" title="VST3 (Ableton, FL Studio, Cubase)" description="OhRightChords.vst3 - recomendado para Ableton (MIDI a otras pistas)">
         <pkg-ref id="com.ohright.ohrightchords.vst3"/>
     </choice>
     <pkg-ref id="com.ohright.ohrightchords.au" version="1.0.0">au.pkg</pkg-ref>

@@ -194,8 +194,8 @@ public:
     void itemDropped (const SourceDetails&) override;
     void tick();
     Bracket recBtn { U ("\xe2\x97\x8f grabar"), 12.f }, clearBtn { "borrar", 12.f }, exportBtn { "arrastrar toma", 12.f };
-    Bracket moodBtn { "oscuro", 12.f }, barsBtn { "4 compases", 12.f }, rollBtn { "tirar dado", 12.f }, varyBtn { "variar", 12.f },
-            undoBtn { "deshacer", 12.f }, playBtn { U ("\xe2\x96\xb6 escuchar"), 12.f };
+    Bracket moodBtn { "oscuro", 12.f }, barsBtn { "4 compases", 12.f }, rollBtn { "dado", 12.f }, varyBtn { "variar", 12.f },
+            undoBtn { "deshacer", 12.f }, playBtn { U ("\xe2\x96\xb6 escuchar"), 12.f }, loopBtn { "loop", 12.f };
     std::function<ohr::KeyGuess()> getKey;
     void testRoll (int m, int b, bool lockSecond) { mood = m; barCount = b; refreshLabels(); roll(); std::vector<TakeChord> t; { const juce::ScopedLock sl (proc.takeLock); t = proc.take; } if (lockSecond && t.size() > 1) { t[1].locked = true; proc.setTake (t); } }
 private:
@@ -327,14 +327,16 @@ private:
     SchemLookAndFeel lnf;
     juce::Image texture;
     int page = 0;
-    std::vector<juce::Component*> pages[3];
+    std::vector<juce::Component*> pages[4];
+    void layoutPage();
 
     Bracket tabTocar { "tocar" }, tabSinte { "sinte" }, settingsBtn { "ajustes" }, backBtn { "volver" }, learnBtn { "mapear a mi midi", 11.f };
     PresetNav presetNav;
     TakeStrip takeStrip;
     bool learning = false;
     int lastMemMask = -1, lastMemExt = -1;
-    DotToggle soundDot { "sonido" }, midiDot { "midi out" };
+    DotToggle soundDot { "sonido" }, midiDot { "midi out" }, regDot { "registro fijo" };
+    Bracket viewBtn { "vista simple" };
     PresetList presets;
     ChordScreen chordScreen;
     SynthScreen synthScreen;
@@ -358,6 +360,8 @@ private:
 
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>> btnAtts;
     SchemKeyboard keyboard;
+    std::unique_ptr<SchemKeyboard> octaveKb;
+    int lastDispRoot = -2; uint32_t lastDispMask = 0;
 
     struct SwitchToSynth : juce::MouseListener
     {

@@ -22,6 +22,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout OhRightChordsProcessor::crea
     ps.push_back (std::make_unique<AudioParameterChoice> (pid ("scale"), "Escala", scs, 1));
 
     ps.push_back (std::make_unique<AudioParameterInt> (pid ("voicing"), "Voicing", -6, 6, 0));
+    ps.push_back (std::make_unique<AudioParameterBool> (pid ("fixreg"), "Registro fijo", true));
     ps.push_back (std::make_unique<AudioParameterInt> (pid ("octave"), "Octava", -2, 2, 0));
     ps.push_back (std::make_unique<AudioParameterInt> (pid ("transpose"), "Transponer", -12, 12, 0));
 
@@ -167,6 +168,7 @@ OhRightChordsProcessor::Params OhRightChordsProcessor::readParams() const
     p.keyRoot = (int) v ("keyRoot");
     p.scale = juce::jlimit (0, (int) scales().size() - 1, (int) v ("scale"));
     p.voicing = (int) v ("voicing");
+    p.fixReg = v ("fixreg") > 0.5f;
     p.octave = (int) v ("octave");
     p.transpose = (int) v ("transpose");
     p.style = (int) v ("style");
@@ -220,9 +222,26 @@ void OhRightChordsProcessor::startChord (int note, int vel, juce::int64 t, const
         c.intervals = typeMaskIntervals (tmask, ext, p.secret);
     }
 
-    const int base = c.root + p.transpose + 12 * p.octave;
+    int base = c.root + p.transpose + 12 * p.octave;
     std::vector<int> notes;
-    for (int i : c.intervals) notes.push_back (base + i);
+    if (p.fixReg && c.intervals.size() > 1)
+    {
+        // como el Orchid: la tecla solo elige la fundamental; el acorde vive siempre en el mismo registro
+        const int pc = ((c.root + p.transpose) % 12 + 12) % 12;
+        base = 48 + pc + 12 * p.octave;
+        for (int i : c.intervals) notes.push_back (base + i);
+        const double centre = 60.0 + 12.0 * p.octave;
+        auto meanOf = [] (const std::vector<int>& v) { double m = 0; for (int x : v) m += x; return m / (double) v.size(); };
+        std::vector<int> best = notes;
+        for (int k = -4; k <= 4; ++k)
+        {
+            auto cand = notes; applyVoicing (cand, k);
+            if (std::abs (meanOf (cand) - centre) < std::abs (meanOf (best) - centre) - 0.01) best = cand;
+        }
+        notes = best;
+    }
+    else
+        for (int i : c.intervals) notes.push_back (base + i);
     applyVoicing (notes, p.voicing);
     notes.erase (std::remove_if (notes.begin(), notes.end(), [] (int n) { return n < 0 || n > 127; }), notes.end());
 
@@ -491,17 +510,18 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
     const Params p = readParams();
 
     // escuchar un acorde pedido desde la pantalla
-    auto flushPreview = [this]
+    auto flushPreview = [this] (bool withPlay)
     {
         // corta lo que estaba sonando de escucha: las notas prendidas se apagan ya, las que faltaban no salen
-        pending.erase (std::remove_if (pending.begin(), pending.end(), [] (const Pending& e) { return e.isPreview && e.on; }), pending.end());
-        for (auto& e : pending) if (e.isPreview && ! e.on) e.time = juce::jmin (e.time, sampleCounter);
-        playStart = -1;
+        auto hit = [withPlay] (const Pending& e) { return e.isPreview && (withPlay || ! e.isPlay); };
+        pending.erase (std::remove_if (pending.begin(), pending.end(), [&] (const Pending& e) { return hit (e) && e.on; }), pending.end());
+        for (auto& e : pending) if (hit (e) && ! e.on) e.time = juce::jmin (e.time, sampleCounter);
+        if (withPlay) playStart = -1;
     };
     if (previewSeq.load() != lastPreviewSeq)
     {
         lastPreviewSeq = previewSeq.load();
-        flushPreview();
+        flushPreview (false);
         const int cnt = juce::jlimit (0, 12, previewCount.load());
         const auto len = (juce::int64) (sr * 0.9);
         for (int i = 0; i < cnt; ++i)
@@ -519,28 +539,29 @@ void OhRightChordsProcessor::processBlock (juce::AudioBuffer<float>& buffer, juc
         if (tl.isLocked())
         {
             lastPlayCmd = playCmd.load();
-            flushPreview();
+            flushPreview (true);
             if (playWanted.load())
             {
                 playSpb = sr * 60.0 / juce::jmax (20.0, bpm);
                 playStart = sampleCounter;
-                double end = 0;
-                for (auto& c : take)
-                {
-                    const auto on = sampleCounter + (juce::int64) (c.start * playSpb);
-                    const auto off = sampleCounter + (juce::int64) ((c.start + c.len) * playSpb) - 64;
-                    for (int nn : c.notes)
-                    {
-                        pending.push_back ({ on, -2, true, p.chCh, nn, (juce::uint8) 96, false, false, true });
-                        pending.push_back ({ juce::jmax (on + 1, off), -2, false, p.chCh, nn, 0, false, false, true });
-                    }
-                    end = juce::jmax (end, c.start + c.len);
-                }
-                playEnd = sampleCounter + (juce::int64) (end * playSpb);
+                schedulePass (sampleCounter, p.chCh);
             }
         }
     }
-    playBeatOut = (playStart >= 0 && sampleCounter < playEnd) ? (double) (sampleCounter - playStart) / playSpb : -1.0;
+    // loop: al terminar una vuelta arranca la siguiente (con lo que se haya grabado encima)
+    if (playStart >= 0 && sampleCounter + n >= playEnd && loopOn.load() && playWanted.load())
+    {
+        const juce::ScopedTryLock tl (takeLock);
+        if (tl.isLocked())
+        {
+            const auto from = playEnd;
+            playStart = from;
+            schedulePass (from, p.chCh);
+        }
+    }
+    recLoopNow = playStart >= 0 && loopOn.load() && sampleCounter >= playStart;
+    if (recLoopNow) blockBeat = (double) (sampleCounter - playStart) / playSpb;
+    playBeatOut = (playStart >= 0 && sampleCounter >= playStart && sampleCounter < playEnd) ? (double) (sampleCounter - playStart) / playSpb : -1.0;
     if (playStart >= 0 && sampleCounter >= playEnd) { playStart = -1; playWanted = false; }
 
     if (lastStyle != p.style)
@@ -786,12 +807,34 @@ void OhRightChordsProcessor::preview (const std::vector<int>& notes)
     ++previewSeq;
 }
 
+void OhRightChordsProcessor::schedulePass (juce::int64 from, int ch)
+{
+    // takeLock tomado por quien llama
+    double end = 0;
+    for (auto& c : take)
+    {
+        const auto on = from + (juce::int64) (c.start * playSpb);
+        const auto off = from + (juce::int64) ((c.start + c.len) * playSpb) - 64;
+        for (int nn : c.notes)
+        {
+            Pending a { on, -2, true, ch, nn, (juce::uint8) 96, false, false, true }; a.isPlay = true;
+            Pending b { juce::jmax (on + 1, off), -2, false, ch, nn, 0, false, false, true }; b.isPlay = true;
+            pending.push_back (a); pending.push_back (b);
+        }
+        end = juce::jmax (end, c.start + c.len);
+    }
+    if (loopOn.load()) end = juce::jmax (std::ceil (end / 4.0 - 0.01) * 4.0, 4.0 * loopBars.load());
+    loopLenNow = juce::jmax (1.0, end);
+    loopLenOut = loopLenNow;
+    playEnd = from + (juce::int64) (loopLenNow * playSpb);
+}
+
 void OhRightChordsProcessor::pushRec (double beat, int note, bool on, int id)
 {
     int s1, n1, s2, n2;
     recFifo.prepareToWrite (1, s1, n1, s2, n2);
-    if (n1 > 0) recBuf[(size_t) s1] = { beat, note, on, id };
-    else if (n2 > 0) recBuf[(size_t) s2] = { beat, note, on, id };
+    if (n1 > 0) recBuf[(size_t) s1] = { beat, note, on, id, recLoopNow };
+    else if (n2 > 0) recBuf[(size_t) s2] = { beat, note, on, id, recLoopNow };
     recFifo.finishedWrite (n1 + n2);
 }
 
@@ -840,14 +883,16 @@ void OhRightChordsProcessor::drainRecorder()
             int idx = it != openChords.end() ? findRec (rid) : -1;
             if (idx < 0)
             {
-                if (takeOrigin < 0 || ev.beat < takeOrigin)
+                if (ev.loop) { /* en loop: la posición es la de la vuelta */ }
+                else if (takeOrigin < 0 || ev.beat < takeOrigin)
                 {
                     double end = 0;
                     for (auto& t : take) end = juce::jmax (end, t.start + t.len);
                     takeOrigin = std::floor (ev.beat / 4.0) * 4.0 - std::ceil (end / 4.0 - 0.01) * 4.0; // sigue después de lo que ya hay
                 }
                 TakeChord c;
-                c.start = juce::jmax (0.0, ev.beat - takeOrigin);
+                c.start = ev.loop ? std::floor (std::fmod (ev.beat, loopLenOut.load()) * 4.0 + 0.5) / 4.0 // al 1/16
+                                  : juce::jmax (0.0, ev.beat - takeOrigin);
                 c.len = 0.25;
                 c.recId = rid;
                 const int root = dispRoot.load();

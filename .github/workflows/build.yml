@@ -27,7 +27,7 @@ jobs:
           pkgbuild --root root-au --identifier com.ohright.ohrightchords.au --version 1.0.0 \
                    --install-location / --scripts installer/scripts-au au.pkg
           pkgbuild --root root-vst3 --identifier com.ohright.ohrightchords.vst3 --version 1.0.0 \
-                   --install-location / vst3.pkg
+                   --install-location / --scripts installer/scripts-vst3 vst3.pkg
           mkdir -p out
           productbuild --distribution installer/distribution.xml --resources installer/resources \
                        --package-path . "out/OhRightChords-Instalador-Mac.pkg"

@@ -116,6 +116,17 @@ int main()
     {
         OhRightChordsProcessor p;
         p.prepareToPlay (48000.0, 512);
+        // registro fijo (como el Orchid): C en cualquier octava suena en el mismo lugar
+        {
+            setP (p, "hold2", 1.f);
+            Run a { p }; a.block(); a.on (60); a.block(); const auto lowC = str (a.onNotes()); a.off (60); a.block();
+            Run b { p }; b.on (84); b.block(); const auto highC = str (b.onNotes()); b.off (84); b.block();
+            Run c2 { p }; c2.on (71); c2.block(); const auto bMaj = str (c2.onNotes()); c2.off (71); c2.block();
+            expect (lowC == highC, "registro fijo: C3 y C5 suenan igual: " + lowC + " / " + highC);
+            std::printf ("  C = %s   B = %s\n", lowC.toRawUTF8(), bMaj.toRawUTF8());
+            setP (p, "hold2", 0.f);
+        }
+        setP (p, "fixreg", 0.f); // el resto de las pruebas usa la octava de la tecla
 
         { Run r { p }; r.on (60); r.block(); r.off (60);
           expect (str (r.onNotes()) == "60", "sin botones suena la nota sola: " + str (r.onNotes())); }
@@ -327,6 +338,7 @@ int main()
             if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) oe->testRoll (2, 8);
             juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
             shot ("ui_dado.png");
+            if (auto* oe = dynamic_cast<OhRightChordsEditor*> (ed.get())) { oe->showPage (3); juce::MessageManager::getInstance()->runDispatchLoopUntil (300); shot ("ui_simple.png"); oe->showPage (0); }
             { const juce::ScopedLock sl (p.takeLock); for (auto& c : p.take) std::printf ("  toma %.2f +%.2f %s (%d)\n", c.start, c.len, c.name.toRawUTF8(), (int) c.notes.size()); expect (p.take.size() >= 4, "la toma grabo los acordes: " + juce::String ((int) p.take.size())); }
             // soltar un .mid de 2 acordes en la toma (como si lo arrastraras)
             {

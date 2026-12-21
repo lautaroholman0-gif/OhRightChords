@@ -85,3 +85,17 @@ SINTE: SECCIÓN CARÁCTER (página sinte)
   env af  la nota arranca desafinada y llega a su altura (+ arriba, - abajo)
   dec af  cuánto tarda en llegar
   cuerda  sustain de la onda "cuerda" (cuerda pulsada: guitarras, sitar, arpa)
+
+--------------------------------------------------------------
+VISTA SIMPLE (como el Orchid) · REGISTRO FIJO · LOOP
+--------------------------------------------------------------
+[ simple ] arriba: 8 botones (tipos arriba, extensiones abajo),
+  una octava, voicing y la toma. [ completa ] vuelve a la guía.
+REGISTRO FIJO (prendido): la tecla solo elige la fundamental y el
+  acorde suena siempre en el mismo registro, en cualquier octava.
+  La perilla voicing recorre las inversiones; oct lo sube o baja.
+LOOP: elegí 1, 2, 4 u 8 compases y tocá [ loop ]. Con ● grabar
+  prendido, lo que tocás entra en la vuelta (reemplaza lo que pisás);
+  deshacer saca la pasada.
+MIDI A OTRA PISTA EN ABLETON: usá la VST3. El instalador ahora pone
+  solo la VST3 (el Audio Unit queda opcional, para Logic).
